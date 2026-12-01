@@ -114,6 +114,10 @@ npm run release:desktop -- patch
 - `TAURI_SIGNING_PRIVATE_KEY`：更新签名私钥全文
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥密码（无密码时可不配）
 
+本地执行 `npm run desktop:build` 时如果没有配置私钥，会自动关闭 updater
+签名产物并生成普通 NSIS 安装包，不会生成 `.sig`，该安装包不能用于应用内热更新。
+正式热更新发布必须通过 GitHub Actions Secrets 提供上述私钥。
+
 一键发布命令要求工作区干净且本地分支已与 `origin` 同步。它会更新版本号、运行
 TypeScript 检查和测试、创建提交与 `v*` tag 并推送；随后 `desktop-updater`
 工作流自动构建并把安装包、签名和 `latest.json` 上传到 GitHub Release。

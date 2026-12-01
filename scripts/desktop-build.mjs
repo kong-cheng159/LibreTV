@@ -43,7 +43,7 @@ async function resolveNsisBundleDir() {
   return best;
 }
 
-function runTauriBuild() {
+function runTauriBuild(configPath) {
   const tauriBin = path.join(
     paths.ROOT,
     'node_modules',
@@ -52,7 +52,8 @@ function runTauriBuild() {
   );
 
   return new Promise((resolve, reject) => {
-    const child = spawn(`"${tauriBin}" build --bundles nsis`, {
+    const configArg = configPath ? ` --config "${configPath}"` : '';
+    const child = spawn(`"${tauriBin}" build --bundles nsis${configArg}`, {
       stdio: 'inherit',
       cwd: paths.ROOT,
       shell: true,
@@ -66,13 +67,13 @@ function runTauriBuild() {
 }
 
 /** 把 NSIS setup.exe / .sig 拷到 release/，便于直接取安装包 */
-async function copyInstallersToAppDir() {
+async function copyInstallersToAppDir(includeSignatures) {
   await fs.mkdir(APP_OUT_DIR, { recursive: true });
   const nsisDir = await resolveNsisBundleDir();
   const entries = await fs.readdir(nsisDir);
 
-  const setups = entries.filter(
-    (name) => name.toLowerCase().endsWith('.exe') || name.toLowerCase().endsWith('.sig')
+  const setups = entries.filter((name) =>
+    name.toLowerCase().endsWith('.exe') || (includeSignatures && name.toLowerCase().endsWith('.sig'))
   );
   if (!setups.some((name) => name.toLowerCase().endsWith('.exe'))) {
     throw new Error(`NSIS 目录里没有 .exe：${nsisDir}`);
@@ -84,6 +85,10 @@ async function copyInstallersToAppDir() {
     const to = path.join(APP_OUT_DIR, name);
     await fs.copyFile(from, to);
     copied.push(to);
+    if (!includeSignatures && name.toLowerCase().endsWith('.exe')) {
+      // 避免 release/ 中同版本旧签名被误拿去生成 latest.json。
+      await fs.rm(`${to}.sig`, { force: true });
+    }
   }
   console.log(`NSIS 产物来源：${nsisDir}`);
   return copied;
@@ -96,19 +101,31 @@ console.log(`开始构建 LibreTV ${version} 的 Windows 安装包`);
 if (!process.env.TAURI_SIGNING_PRIVATE_KEY && process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
   process.env.TAURI_SIGNING_PRIVATE_KEY = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH;
 }
-if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
+const signingEnabled = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY);
+if (!signingEnabled) {
   console.warn(
-    '未设置 TAURI_SIGNING_PRIVATE_KEY（或 PATH）：安装包可构建，但不会生成 .sig，应用内更新不可用。'
+    '未设置 TAURI_SIGNING_PRIVATE_KEY（或 PATH）：本次按本地普通安装包构建，自动关闭 updater 签名产物。'
   );
-  console.warn('详见 src-tauri/keys/README.txt');
+  console.warn('正式热更新发布必须配置私钥。详见 src-tauri/keys/README.txt');
 }
 
+let localConfigPath;
 try {
-  await runTauriBuild();
-  const files = await copyInstallersToAppDir();
+  if (!signingEnabled) {
+    localConfigPath = path.join(paths.TAURI_DIR, '.local-unsigned-build.json');
+    await fs.writeFile(
+      localConfigPath,
+      JSON.stringify({ bundle: { createUpdaterArtifacts: false } }, null, 2),
+      'utf8'
+    );
+  }
+  await runTauriBuild(localConfigPath);
+  const files = await copyInstallersToAppDir(signingEnabled);
   console.log(`安装包已复制到 ${APP_OUT_DIR}：`);
   for (const f of files) console.log(`  - ${f}`);
 } catch (err) {
   console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  if (localConfigPath) await fs.rm(localConfigPath, { force: true });
 }
