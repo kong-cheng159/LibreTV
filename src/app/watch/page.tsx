@@ -6,6 +6,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
+import { recordWatchlistPlayback } from '@/lib/watchlist-sync';
+import { publishRemoteContext, registerRemoteHandler } from '@/lib/family/remote';
 // 播放器（artplayer + hls.js）按需加载：拆出独立 chunk，不占首屏 First Load JS
 const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) => m.PlayerShell), {
   ssr: false,
@@ -31,10 +33,12 @@ import {
 } from '@/lib/skip-marks';
 import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
+import { MobilePlaybackActions } from '@/components/mobile-playback-actions';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
-import { isInWatchlist, resolveSource, useAppStore } from '@/lib/store';
+import { isInWatchlist, isSourceDisabled, isInDisabledSubscription, resolveSource, useAppStore } from '@/lib/store';
+import { normalizeTitle } from '@/lib/cms-parser';
 import { qualityKey } from '@/lib/quality';
 import {
   clearProgress,
@@ -150,6 +154,9 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+  useEffect(() => {
+    if (episodes.length) recordWatchlistPlayback(sourceKey, vodId, episodes.length, currentIndex);
+  }, [sourceKey, vodId, episodes.length, currentIndex]);
 
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
@@ -389,6 +396,32 @@ function WatchContent() {
     return () => document.removeEventListener('keydown', handler);
   }, [currentIndex, episodes.length, goEpisode]);
 
+  useEffect(() => publishRemoteContext({ kind: 'vod', title: videoTitle, episode: currentIndex, totalEpisodes: episodes.length, sourceName: source?.name }), [videoTitle, currentIndex, episodes.length, source?.name]);
+  useEffect(() => registerRemoteHandler(async (command) => {
+    if (command.type === 'episode') { if (command.value >= episodes.length) throw new Error('该剧集不存在'); goEpisode(command.value); return true; }
+    if (command.type === 'prev') { if (currentIndex < 1) throw new Error('已经是第一集'); goEpisode(currentIndex - 1); return true; }
+    if (command.type === 'next') { if (currentIndex >= episodes.length - 1) throw new Error('已经是最后一集'); goEpisode(currentIndex + 1); return true; }
+    if (command.type === 'switchSource') {
+      let candidate = peekNextSwitchCandidate(videoTitle, sourceKey, vodId);
+      if (!candidate) {
+        const state = useAppStore.getState();
+        const alternatives = [...state.customAPIs, ...state.envSources].filter((item) => item.key !== sourceKey && state.selectedKeys.includes(item.key) && !isSourceDisabled(state, item.key) && !isInDisabledSubscription(state, item.key) && (!state.yellowFilter || !item.isAdult)).slice(0, 5);
+        if (!alternatives.length) throw new Error('没有其他已启用来源');
+        const signal = AbortSignal.timeout(20_000);
+        const results = await api.search(videoTitle, alternatives, state.yellowFilter, { signal });
+        const result = results.list.find((item) => normalizeTitle(item.name) === normalizeTitle(videoTitle));
+        if (!result) throw new Error('没有找到可用的同名来源');
+        const nextSource = alternatives.find((item) => item.key === result.sourceKey)!;
+        const detail = await api.detail(result.vodId, nextSource, signal);
+        candidate = { source: nextSource, result, detail };
+      }
+      const href = prepareSwitchNavigation(candidate, { currentTitle: videoTitle, currentIndex, currentEpisodeTitle: detailQuery.data?.episodeTitles?.[currentIndex], queryClient });
+      if (!href) throw new Error('其他来源没有对应剧集');
+      router.replace(href, { scroll: false }); return true;
+    }
+    return false;
+  }), [episodes.length, currentIndex, goEpisode, videoTitle, sourceKey, vodId, detailQuery.data?.episodeTitles, queryClient, router]);
+
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
   if (!verified) {
@@ -427,6 +460,7 @@ function WatchContent() {
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <MobilePlaybackActions containerRef={playerFrameRef} disabled={!currentUrl} />
             {sourceKey && watchId ? (
               <button
                 type="button"

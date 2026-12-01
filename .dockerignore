@@ -20,3 +20,7 @@ docker-compose.yml
 docs
 README.md
 LICENSE
+
+# 开发实例与家庭私有数据库不进入镜像
+.next-dev-*
+.family

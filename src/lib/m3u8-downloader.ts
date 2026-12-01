@@ -1,5 +1,5 @@
 import { isProxiedUri, PROXY_BASE } from './m3u8';
-import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
+import { parseM3u8Playlist, type ParsedPlaylist, type ParsedResource, type ByteRange } from './m3u8-parse';
 import { StreamingTransmuxer } from './mp4-transmuxer';
 
 /**
@@ -37,9 +37,17 @@ export class PauseResumeController {
     return this.paused;
   }
 
-  async waitIfPaused(): Promise<void> {
-    if (!this.paused) return;
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  async waitIfPaused(signal?: AbortSignal): Promise<void> {
+    if (!this.paused || signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        signal?.removeEventListener('abort', finish);
+        this.waiters = this.waiters.filter((waiter) => waiter !== finish);
+        resolve();
+      };
+      this.waiters.push(finish);
+      signal?.addEventListener('abort', finish, { once: true });
+    });
   }
 
   destroy(): void {
@@ -55,6 +63,14 @@ export interface DownloadProgress {
   message?: string;
   downloadedBytes: number;
   totalBytes?: number;
+}
+
+export interface FailedDownloadSegment { index: number; message: string }
+
+export class DownloadSegmentsError extends Error {
+  constructor(readonly failedSegments: FailedDownloadSegment[]) {
+    super(failedSegments.length === 1 ? failedSegments[0].message : `${failedSegments.length} 个分片失败：${failedSegments.map((s) => s.index).join('、')}。可重试失败分片`);
+  }
 }
 
 /**
@@ -97,20 +113,31 @@ export async function clearDownloadChunks(taskId: string): Promise<void> {
 class SegmentFetchError extends Error {
   constructor(
     message: string,
-    readonly retryable: boolean
+    readonly retryable: boolean,
+    readonly integrity = false
   ) {
     super(message);
   }
 }
 
-async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
-  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(SEGMENT_TIMEOUT_MS), signal]), headers: { Accept: '*/*' } });
+async function fetchSegment(url: string, signal: AbortSignal, byteRange?: ByteRange): Promise<ArrayBuffer> {
+  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(SEGMENT_TIMEOUT_MS), signal]), headers: { Accept: '*/*', ...(byteRange ? { Range: `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}` } : {}) } });
   if (!res.ok) {
     // 5xx / 408 / 429 多为源站抖动或限流，值得退避重试；其余 4xx 视为确定性缺失
     const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
     throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
   }
-  return res.arrayBuffer();
+  if (byteRange) {
+    if (res.status !== 206) { await res.body?.cancel(); throw new SegmentFetchError('来源未支持 Range 请求，不能正确下载该切片', false, true); }
+    const contentRange = res.headers.get('content-range');
+    const expectedEnd = byteRange.offset + byteRange.length - 1;
+    if (contentRange && !new RegExp(`^bytes ${byteRange.offset}-${expectedEnd}/(?:\\d+|\\*)$`, 'i').test(contentRange)) {
+      await res.body?.cancel(); throw new SegmentFetchError('服务端返回了不匹配的 Content-Range', false, true);
+    }
+  }
+  const buffer = await res.arrayBuffer();
+  if (byteRange && buffer.byteLength !== byteRange.length) throw new SegmentFetchError('分片字节数与 BYTERANGE 不符', true, true);
+  return buffer;
 }
 
 /**
@@ -120,15 +147,17 @@ async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuff
 async function fetchSegmentWithRetry(
   url: string,
   index: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  byteRange?: ByteRange
 ): Promise<ArrayBuffer | undefined> {
   for (let retry = 0; retry < MAX_SEGMENT_RETRIES; retry++) {
     if (signal.aborted) return undefined;
     try {
-      return await fetchSegment(url, signal);
+      return await fetchSegment(url, signal, byteRange);
     } catch (err) {
       if (signal.aborted) return undefined;
       if (err instanceof SegmentFetchError && !err.retryable) {
+        if (err.integrity) throw new Error(`分片 ${index} 校验失败：${err.message}`);
         throw new Error(`分片 ${index} 源站缺失（${err.message}），该来源无法完整下载，建议更换来源`);
       }
       await new Promise((r) => setTimeout(r, 1000 * (retry + 1)));
@@ -163,6 +192,7 @@ export async function decryptSegment(
   mediaSequence: number,
   segmentIndexZeroBased: number
 ): Promise<ArrayBuffer> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) throw new Error('AES 加密下载需要 HTTPS 或本机安全环境');
   const iv = ivHex ? hexToBytes(ivHex) : ivForSegment(mediaSequence, segmentIndexZeroBased);
   const cryptoKey = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['decrypt']);
   return crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv as BufferSource }, cryptoKey, data);
@@ -187,39 +217,66 @@ export interface DownloadJobOptions {
   proxy?: boolean;
 }
 
-/** 无 Cache Storage 的降级：串行下载并立即写出，不落缓存（无断点、并发 1） */
+/** 统一输出器：TS 转封装与原生 fMP4 分开处理，AES 密钥按 URI 复用。 */
+async function createOutputWriter(parsed: ParsedPlaylist, format: 'TS' | 'MP4', target: DownloadJobOptions['target'], signal: AbortSignal) {
+  const keys = new Map<string, Promise<ArrayBuffer>>();
+  const decode = async (resource: ParsedResource, bytes: ArrayBuffer, index: number) => {
+    const conf = resource.aesConf;
+    if (!conf) return bytes;
+    if (conf.method !== 'AES-128') throw new Error(`下载暂不支持 ${conf.method} 加密`);
+    let key = keys.get(conf.uri);
+    if (!key) {
+      key = fetch(conf.uri, { signal }).then(async (response) => { if (!response.ok) throw new Error(`解密密钥加载失败：HTTP ${response.status}`); const value = await response.arrayBuffer(); if (value.byteLength !== 16) throw new Error('AES-128 密钥长度无效'); return value; });
+      keys.set(conf.uri, key);
+    }
+    return decryptSegment(bytes, await key, conf.iv, parsed.mediaSequence, index);
+  };
+  const firstMap = parsed.segments[0].initMap;
+  let initialization: ArrayBuffer | undefined;
+  if (firstMap) {
+    const raw = await fetchSegmentWithRetry(firstMap.url, 0, signal, firstMap.byteRange);
+    if (!raw) throw new DOMException('下载已取消', 'AbortError');
+    initialization = await decode(firstMap, raw, 0);
+  }
+  const fmp4 = Boolean(initialization && new Uint8Array(initialization)[0] !== 0x47);
+  if (fmp4 && format === 'TS') throw new Error('该来源使用 fMP4，请选择 MP4 格式下载');
+  if (fmp4 && initialization) {
+    const bytes = new Uint8Array(initialization);
+    const box = String.fromCharCode(...bytes.subarray(4, 8));
+    if (!['ftyp', 'moov', 'styp', 'free'].includes(box)) throw new Error('无法识别 MP4 初始化片段');
+  }
+  const transmuxer = format === 'MP4' && !fmp4 ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
+  if (initialization) { if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(initialization)); else await target.write(new Uint8Array(initialization)); }
+  return {
+    async push(buffer: ArrayBuffer, index: number) {
+      const data = await decode(parsed.segments[index], buffer, index);
+      if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
+      else await target.write(new Uint8Array(data));
+    },
+    async finish() { if (transmuxer) await transmuxer.finish(); else await target.close(); },
+  };
+}
+
+/** 无缓存时串行边下边写，仍按范围请求和加载初始化片段。 */
 async function runStreamingJob(ctx: {
-  parsed: ParsedPlaylist;
-  format: 'TS' | 'MP4';
-  aesKey?: ArrayBuffer;
-  target: DownloadJobOptions['target'];
-  pause: PauseResumeController;
-  signal: AbortSignal;
-  total: number;
+  parsed: ParsedPlaylist; format: 'TS' | 'MP4'; target: DownloadJobOptions['target']; pause: PauseResumeController; signal: AbortSignal; total: number;
   report: (current: number, total: number, status: DownloadProgress['status'], downloadedBytes?: number) => void;
 }): Promise<void> {
-  const { parsed, format, aesKey, target, pause, signal, total, report } = ctx;
-  // MP4 转封装同样是流式的：push 一片立刻产出 fMP4 片段写出，无需聚合整集
-  const transmuxer =
-    format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
+  const { parsed, format, target, pause, signal, total, report } = ctx;
+  const writer = await createOutputWriter(parsed, format, target, signal);
   let downloadedBytes = 0;
   for (let i = 1; i <= total; i++) {
     if (signal.aborted) return;
-    await pause.waitIfPaused();
-    const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal);
+    await pause.waitIfPaused(signal);
+    const segment = parsed.segments[i - 1];
+    const buffer = await fetchSegmentWithRetry(segment.url, i, signal, segment.byteRange).catch((error: Error) => { throw new DownloadSegmentsError([{ index: i, message: error.message }]); });
     if (!buffer) return;
-    let data: ArrayBuffer = buffer;
     downloadedBytes += buffer.byteLength;
-    if (aesKey && parsed.aesConf) {
-      data = await decryptSegment(buffer, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
-    }
-    if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
-    else await target.write(new Uint8Array(data));
+    await writer.push(buffer, i - 1);
     report(i, total, 'downloading', downloadedBytes);
   }
-  if (transmuxer) await transmuxer.finish();
-  else await target.close();
-  report(total, total, 'done', downloadedBytes);
+  if (signal.aborted) return;
+  await writer.finish(); report(total, total, 'done', downloadedBytes);
 }
 
 /**
@@ -280,7 +337,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      parsed = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true });
+      parsed = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true, signal: jobSignal });
       lastErr = undefined;
       break;
     } catch (err) {
@@ -290,33 +347,39 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   if (lastErr || !parsed!) {
     throw new Error(describeParseFailure(url, lastErr));
   }
-  if (parsed.byterange) throw new Error('该集使用 BYTERANGE 分片，暂不支持下载');
+  if (jobSignal.aborted) return;
+  const maps = new Set(parsed.segments.map((segment) => JSON.stringify(segment.initMap ?? null)));
+  if (maps.size > 1) throw new Error('该播放列表的初始化配置发生变化，暂不能合并为单个文件');
+  if (parsed.segments.some((segment) => segment.aesConf && segment.aesConf.method !== 'AES-128')) throw new Error('下载仅支持无加密或 AES-128 来源');
 
   const total = parsed.segments.length;
   report(0, total, 'downloading', 0);
 
-  // —— AES key 预取 ——
-  let aesKey: ArrayBuffer | undefined;
-  if (parsed.aesConf) {
-    const res = await fetch(parsed.aesConf.uri, { signal: jobSignal });
-    if (!res.ok) throw new Error(`解密密钥加载失败：HTTP ${res.status}`);
-    aesKey = await res.arrayBuffer();
-  }
-
   // —— 无 Cache Storage（HTTP 页面 / 老浏览器）：退化为串行「边下边写」 ——
   // 没有断点、并发为 1，但功能可用；原先这条路径是直接失败的
   if (!supportsChunkCache()) {
-    await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report: (current, count, status, bytes = 0) => report(current, count, status, bytes) });
+    await runStreamingJob({ parsed, format, target, pause, signal: jobSignal, total, report: (current, count, status, bytes = 0) => report(current, count, status, bytes) });
     return;
   }
 
   // —— 并发下载分片（Cache Storage 断点） ——
   const cache = await caches.open(DL_CACHE_NAME);
   const chunkKey = (index: number) => dlChunkKey(taskId, index);
+  // 清单变化时旧序号不能继续复用，防止拼接成损坏文件。
+  const manifestKey = new Request(dlChunkKey(taskId, 0));
+  const fingerprint = JSON.stringify([parsed.mediaSequence, parsed.aesConf, parsed.segments]);
+  try {
+    const previous = await cache.match(manifestKey);
+    if (!previous || await previous.text() !== fingerprint) await clearDownloadChunks(taskId);
+    await cache.put(manifestKey, new Response(fingerprint));
+  } catch (error) {
+    throw new Error(`分片缓存写入失败（浏览器存储空间可能不足）：${String(error)}`);
+  }
   let cursor = 0;
   // 恢复：统计已有分片数作为起点
   let current = 0;
   let downloadedBytes = 0;
+  const failedSegments: FailedDownloadSegment[] = [];
   for (let i = 1; i <= total; i++) {
     const cached = await cache.match(new Request(chunkKey(i)));
     if (cached) {
@@ -335,14 +398,20 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       // 表现为 parsed.segments[index - 1] 为 undefined 的 TypeError。
       if (cursor >= total) return;
       const index = ++cursor; // 1 基
-      await pause.waitIfPaused();
+      await pause.waitIfPaused(jobSignal);
       if (jobSignal.aborted) return;
       const cached = await cache.match(new Request(chunkKey(index)));
       if (cached) {
         // 已在恢复预统计里计入，不再累加——否则续传时进度重复计数超过 100%
         continue;
       }
-      const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal);
+      let buffer: ArrayBuffer | undefined;
+      try {
+        buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal, parsed.segments[index - 1].byteRange);
+      } catch (error) {
+        failedSegments.push({ index, message: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
       if (!buffer) return;
       try {
         await cache.put(
@@ -361,45 +430,33 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     }
   };
   try {
-    await Promise.all(Array.from({ length: concurrency }, worker));
+    const results = await Promise.allSettled(Array.from({ length: concurrency }, async () => {
+      try { await worker(); }
+      catch (error) { hardStop.abort(); throw error; }
+    }));
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
   } catch (err) {
     // 先把在途的其它 worker 掐掉再向上抛：任务已判失败，不该继续耗流量
     hardStop.abort();
     throw err;
   }
   if (jobSignal.aborted) return;
+  if (failedSegments.length) throw new DownloadSegmentsError(failedSegments.sort((a, b) => a.index - b.index));
 
   // —— 顺序写出（转封装 / 拼接） ——
   report(total, total, 'processing', downloadedBytes, downloadedBytes);
-  if (format === 'MP4') {
-    // 传入整集时长：mux.js 恒把 moov 时长写成 0xFFFFFFFF（timescale 90000
-    // → 播放器显示 13:15:21），必须在写出 initSegment 前回填真实值
-    const transmuxer = new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration });
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await cache.match(new Request(chunkKey(i)));
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
-      if (aesKey && parsed.aesConf) {
-        data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
-      }
-      await transmuxer.pushAndTransmux(new Uint8Array(data));
-    }
-    await transmuxer.finish();
-  } else {
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await cache.match(new Request(chunkKey(i)));
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
-      if (aesKey && parsed.aesConf) {
-        data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
-      }
-      await target.write(new Uint8Array(data));
-    }
-    await target.close();
+  await target.ensureSpace?.(Math.ceil(downloadedBytes * (format === 'MP4' ? 1.1 : 1)));
+  const writer = await createOutputWriter(parsed, format, target, jobSignal);
+  for (let i = 1; i <= total; i++) {
+    if (jobSignal.aborted) return;
+    await pause.waitIfPaused(jobSignal);
+    if (jobSignal.aborted) return;
+    const response = await cache.match(new Request(chunkKey(i)));
+    if (!response) throw new Error(`分片 ${i} 缓存丢失，请重试`);
+    await writer.push(await response.arrayBuffer(), i - 1);
   }
+  if (jobSignal.aborted) return;
+  await writer.finish();
   report(total, total, 'done', downloadedBytes, downloadedBytes);
 }

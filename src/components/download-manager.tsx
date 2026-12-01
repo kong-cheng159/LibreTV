@@ -8,9 +8,10 @@ import { Icon } from './icon';
 import { useToast } from './toast';
 import { useDownloadSlot } from './download-slot';
 import { db, type DownloadStatus, type DownloadTaskEntry } from '@/lib/db';
-import { PauseResumeController, clearDownloadChunks, runDownloadJob, supportsChunkCache, type DownloadProgress } from '@/lib/m3u8-downloader';
+import { DownloadSegmentsError, PauseResumeController, clearDownloadChunks, runDownloadJob, supportsChunkCache, type DownloadProgress } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { detectSavingCapability, pickSaveTarget, releaseSavedBlob, triggerBrowserDownload, type SaveTarget } from '@/lib/download-saver';
+import { mobileStorageInfo, requestPersistentStorage, saveMemoryDownload, type MobileStorageInfo } from '@/lib/mobile-storage';
+import { detectSavingCapability, pickSaveTarget, releaseSavedBlob, type SaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 import { cn } from '@/lib/utils';
 import { groupDownloadTasks } from '@/lib/download-groups';
@@ -60,6 +61,9 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
+  const [downloadDirectory, setDownloadDirectory] = useState<string | null>(null);
+  const [desktop, setDesktop] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<MobileStorageInfo>();
   const [tab, setTab] = useState<'active' | 'completed'>('active');
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -74,7 +78,18 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     await db.downloads.update(id, { ...patch, updatedAt: Date.now() });
     refresh();
   }, [refresh]);
-  useEffect(() => setProxy(loadDownloadSettings().proxy), []);
+  useEffect(() => {
+    setProxy(loadDownloadSettings().proxy);
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    setDesktop(true);
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<string | null>('desktop_download_directory')).then(setDownloadDirectory).catch(() => toast('无法读取默认下载目录', 'error'));
+  }, [toast]);
+  const chooseDirectory = async (reset: boolean) => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      setDownloadDirectory(await invoke<string | null>('desktop_download_choose_directory', { reset }));
+    } catch (error) { toast(String(error), 'error'); }
+  };
 
   const scheduleNextRef = useRef<() => void>(() => {});
   const startTask = useCallback(async (entry: DownloadTaskEntry) => {
@@ -83,7 +98,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     const pause = new PauseResumeController();
     running.current.set(entry.id, { abort, pause });
     const startedAt = entry.startedAt ?? Date.now();
-    await updateEntry(entry.id, { status: 'downloading', startedAt, errorMessage: undefined });
+    await updateEntry(entry.id, { status: 'downloading', startedAt, errorMessage: undefined, failedSegments: undefined });
     const target = saveTargets.current.get(entry.id) ?? {
       kind: 'memory' as const, filename: '',
       write: async () => { throw new Error('保存位置已失效，请点击「继续」重新选择'); },
@@ -125,8 +140,12 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
       lastPersistAt = now;
       void db.downloads.update(entry.id, { ...patch, updatedAt: now });
     };
-    void runDownloadJob({ taskId: entry.id, url: entry.url, title: entry.title, format: entry.format, signal: abort.signal, pause, proxy, onProgress, target })
+    void (async () => {
+      if (entry.totalBytes) await target.ensureSpace?.(Math.ceil(entry.totalBytes * (entry.format === 'MP4' ? 1.1 : 1)));
+      return runDownloadJob({ taskId: entry.id, url: entry.url, title: entry.title, format: entry.format, signal: abort.signal, pause, proxy, onProgress, target });
+    })()
       .then(async () => {
+        if (abort.signal.aborted) { await target.abort(); return; }
         if (!savedToDisk && target.savedUrl()) savedTargets.current.set(entry.id, target);
         saveTargets.current.delete(entry.id);
         await updateEntry(entry.id, { status: 'completed', savedToDisk, completedAt: Date.now(), bytesPerSecond: 0, estimatedSeconds: 0, outputPath: target.kind === 'fs' ? target.filename : undefined });
@@ -134,8 +153,10 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
         toast(savedToDisk ? `《${entry.title}》已保存` : `《${entry.title}》已生成，请确认浏览器已保存`, 'success');
       })
       .catch(async (error: Error) => {
+        await target.abort();
+        saveTargets.current.delete(entry.id);
         if (abort.signal.aborted) return;
-        await updateEntry(entry.id, { status: 'error', errorMessage: error.message, bytesPerSecond: 0, estimatedSeconds: undefined, errorNum: (entry.errorNum ?? 0) + 1 });
+        await updateEntry(entry.id, { status: 'error', failedSegments: error instanceof DownloadSegmentsError ? error.failedSegments : undefined, errorMessage: error.message || String(error), bytesPerSecond: 0, estimatedSeconds: undefined, errorNum: (entry.errorNum ?? 0) + 1 });
         toast(`《${entry.title}》下载失败：${error.message}`, 'error');
       })
       .finally(() => { running.current.delete(entry.id); scheduleNextRef.current(); });
@@ -156,12 +177,12 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     const onAdd = (event: Event) => {
       const detail = (event as CustomEvent<AddDownloadPayload>).detail;
       if (!detail?.url || !detail?.title) return;
-      if (!supportsChunkCache()) { toast('当前环境不支持下载缓存（需通过 HTTPS 访问），无法下载', 'error'); return; }
+      if (!supportsChunkCache()) toast('当前环境无断点缓存，将顺序下载；刷新后需要重新下载', 'info');
       void (async () => {
         const format = detail.format ?? 'MP4';
         const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        try { saveTargets.current.set(id, await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`)); }
-        catch (error) { if (error instanceof Error && error.message.includes('取消')) toast('已取消下载', 'info'); return; }
+        try { saveTargets.current.set(id, await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`, undefined, true)); }
+        catch (error) { toast(String(error), 'error'); return; }
         const entry: DownloadTaskEntry = {
           id, url: detail.url, title: detail.title, videoTitle: detail.videoTitle, cover: detail.cover,
           sourceKey: detail.sourceKey, vodId: detail.vodId, episodeIndex: detail.episodeIndex,
@@ -180,12 +201,12 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   useEffect(() => {
     if (!panelVisible) return;
     setCapability(detectSavingCapability()); setChunkCache(supportsChunkCache());
-    setProxy(loadDownloadSettings().proxy); refresh(); scheduleNext();
+    setProxy(loadDownloadSettings().proxy); void mobileStorageInfo().then(setStorageInfo); refresh(); scheduleNext();
   }, [panelVisible, refresh, scheduleNext]);
 
   const chooseTarget = async (entry: DownloadTaskEntry): Promise<boolean> => {
-    try { saveTargets.current.set(entry.id, await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`)); return true; }
-    catch (error) { if (error instanceof Error && error.message.includes('取消')) toast('已取消', 'info'); return false; }
+    try { saveTargets.current.set(entry.id, await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`, entry.totalBytes, true)); return true; }
+    catch (error) { toast(String(error), 'error'); return false; }
   };
   const onPauseResume = async (entry: DownloadTaskEntry) => {
     const handle = running.current.get(entry.id);
@@ -196,10 +217,10 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
       await updateEntry(entry.id, { status: 'waiting' }); scheduleNext();
     }
   };
-  const onResave = (entry: DownloadTaskEntry) => {
+  const onResave = async (entry: DownloadTaskEntry) => {
     const target = savedTargets.current.get(entry.id); const url = target?.savedUrl();
     if (!target || !url) { toast('暂存数据已失效，请重新下载', 'error'); return; }
-    triggerBrowserDownload(url, target.filename || `${entry.title}.${entry.format.toLowerCase()}`); toast(`已再次发起《${entry.title}》保存`, 'info');
+    try { const result = await saveMemoryDownload(target); toast(result === 'cancelled' ? '已取消保存' : result === 'shared' ? '已交给系统保存，请确认保存位置' : `已再次发起《${entry.title}》保存`, 'info'); } catch (error) { toast(String(error), 'error'); }
   };
   const onRedownload = async (entry: DownloadTaskEntry) => {
     if (!(await chooseTarget(entry))) return;
@@ -207,7 +228,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   };
   const removeTasks = useCallback(async (entries: DownloadTaskEntry[]) => {
     for (const entry of entries) {
-      running.current.get(entry.id)?.abort.abort(); running.current.delete(entry.id); saveTargets.current.delete(entry.id);
+      running.current.get(entry.id)?.abort.abort(); running.current.delete(entry.id); await saveTargets.current.get(entry.id)?.abort(); saveTargets.current.delete(entry.id);
       const pending = savedTargets.current.get(entry.id); if (pending) releaseSavedBlob(pending); savedTargets.current.delete(entry.id);
       await clearDownloadChunks(entry.id); await db.downloads.delete(entry.id);
     }
@@ -246,6 +267,12 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     for (const entry of entries) { running.current.get(entry.id)?.pause.resume(); await db.downloads.update(entry.id, { status: 'downloading', updatedAt: Date.now() }); }
     refresh(); if (entries.length === 0) toast('刷新后暂停的任务需要逐个选择保存位置再继续', 'info');
   };
+  const openOutput = async (path: string, directory: boolean) => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('open_download_output', { path, directory });
+    } catch (error) { toast(error instanceof Error ? error.message : String(error), 'error'); }
+  };
   const statusLabel: Record<DownloadStatus, string> = { waiting: '排队中', downloading: '下载中', paused: '已暂停', completed: '已完成', error: '下载失败' };
   const episodeLabel = (task: DownloadTaskEntry) => task.episodeTitle || (task.episodeIndex != null ? `第 ${task.episodeIndex + 1} 集` : task.title);
   const toggleSelected = (id: string) => setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
@@ -269,6 +296,8 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
           {([['正在下载', downloadingCount, 'text-accent'], ['排队等待', waitingCount, 'text-warning'], ['已暂停', pausedCount, 'text-muted']] as const).map(([label, count, color]) => <div key={label} className="card px-3 py-2.5 sm:px-4"><p className="text-[11px] text-faint">{label}</p><p className={cn('mt-0.5 text-xl font-semibold font-display', color)}>{count}</p></div>)}
         </div>}
         {settingsOpen && <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div><p className="text-sm text-content">经服务器中转下载</p><p className="mt-1 text-xs text-faint">{capability === 'fs-access' ? '磁盘直写' : '内存聚合后由浏览器保存'} · {chunkCache ? '支持断点续传' : '当前环境不支持断点缓存'} · 并发上限 {MAX_CONCURRENT_DOWNLOADS}</p></div><Switch checked={proxy} onChange={(next) => { setProxy(saveDownloadSettings({ proxy: next }).proxy); toast(next ? '已开启下载中转' : '已关闭下载中转', 'info'); }} label="经服务器中转下载" /></div>}
+        {settingsOpen && !desktop && storageInfo && <div className="card p-4 space-y-2"><p className="text-sm text-content">设备存储</p><p className="text-xs text-faint">{storageInfo.quota ? `浏览器可用配额约 ${formatBytes(Math.max(0, storageInfo.quota - (storageInfo.usage ?? 0)))}` : '浏览器未提供存储配额'} · {storageInfo.persisted ? '已允许保留离线数据' : '浏览器可自行清理临时缓存'}</p><p className="text-xs text-faint">{capability === 'fs-access' ? '可选择文件并直接写入设备。' : storageInfo.canShare ? '完成后点击“保存”，可使用系统共享面板保存到文件。' : '完成后由浏览器保存；请在浏览器下载列表中确认。'}</p>{storageInfo.canPersist && !storageInfo.persisted && <button type="button" className="btn-ghost btn-sm" onClick={() => { void requestPersistentStorage().then(async (granted) => { setStorageInfo(await mobileStorageInfo()); toast(granted ? '已允许保留离线数据' : '浏览器未授予持久保存，请及时保存完成的文件', 'info'); }).catch(() => toast('浏览器未提供此存储权限', 'info')); }}>申请保留离线数据</button>}</div>}
+        {settingsOpen && desktop && <div className="card p-4 flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm text-content">默认下载目录</p><p className="mt-1 text-xs text-faint break-all">{downloadDirectory ?? '未设置，使用系统保存位置'}</p><p className="mt-1 text-xs text-faint">设置后自动保存至此目录，重名文件自动编号；写入前检查磁盘空间。</p></div><div className="flex gap-2 shrink-0"><button type="button" className="btn-ghost btn-sm" onClick={() => void chooseDirectory(false)}>选择目录</button>{downloadDirectory && <button type="button" className="btn-ghost btn-sm" onClick={() => void chooseDirectory(true)}>重置</button>}</div></div>}
         {editing && <div className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 flex items-center justify-between gap-3"><button type="button" className="text-xs text-accent" onClick={() => setSelected(new Set(visibleTasks.map((task) => task.id)))}>全选当前页</button><div className="flex items-center gap-3"><span className="text-xs text-muted">已选 {selectedTasks.length} 项</span><button type="button" disabled={!selectedTasks.length} className="btn btn-sm bg-danger-solid text-white" onClick={() => void onDelete(selectedTasks)}><Icon name="trash" className="w-3.5 h-3.5" />删除</button></div></div>}
       </div>
 
@@ -288,7 +317,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
                 return <div key={task.id} className={cn('rounded-xl border border-line bg-card p-3 flex items-center gap-3', selected.has(task.id) && 'border-accent bg-accent/5')}>
                   {editing && <input type="checkbox" aria-label={`选择 ${episodeLabel(task)}`} checked={selected.has(task.id)} onChange={() => toggleSelected(task.id)} className="w-4 h-4 shrink-0" />}
                   <div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><p className="text-sm text-content truncate">{episodeLabel(task)}</p><span className={cn('text-[11px] shrink-0', task.status === 'error' ? 'text-danger' : task.status === 'downloading' ? 'text-accent' : task.status === 'completed' ? 'text-success' : 'text-faint')}>{label}</span></div><div className="mt-1.5 flex items-center gap-2"><div className="h-1 flex-1 rounded-full bg-chip overflow-hidden"><div className={cn('h-full transition-all', task.status === 'error' ? 'bg-danger' : task.status === 'completed' ? 'bg-success' : 'bg-accent')} style={{ width: `${taskProgress(task)}%` }} /></div><span className="text-[10px] text-faint tabular-nums w-8 text-right">{taskProgress(task)}%</span></div><p className="mt-1 text-[10px] text-faint">{task.format}{task.total > 0 && task.status !== 'completed' ? ` · ${task.finished}/${task.total} 分片` : ''}{task.downloadedBytes != null ? ` · ${formatBytes(task.downloadedBytes)}${task.totalBytes ? ` / ${formatBytes(task.totalBytes)}` : ''}` : ''}</p>{task.status === 'downloading' && <p className="mt-1 text-[10px] text-accent">{formatBytes(task.bytesPerSecond)}/s · 预计剩余 {formatDuration(task.estimatedSeconds)}</p>}{task.status === 'error' && task.errorMessage && <p className="mt-1 text-[10px] text-danger line-clamp-2" title={task.errorMessage}>{task.errorMessage}</p>}{task.status === 'completed' && <p className="mt-1 text-[10px] text-faint">{task.completedAt ? `完成于 ${new Date(task.completedAt).toLocaleString()}` : '已完成'}{task.outputPath ? ` · ${task.outputPath}` : ''}</p>}</div>
-                  {!editing && <div className="flex items-center gap-1 shrink-0">{(task.status === 'downloading' || task.status === 'paused' || task.status === 'waiting' || task.status === 'error') && <button type="button" className="btn-ghost btn-sm" onClick={() => void onPauseResume(task)}>{task.status === 'downloading' ? '暂停' : '继续'}</button>}{task.status === 'completed' && task.savedToDisk === false && savedTargets.current.has(task.id) && <button type="button" className="btn-ghost btn-sm" onClick={() => onResave(task)}>保存</button>}{task.status === 'completed' && task.savedToDisk === false && !savedTargets.current.has(task.id) && <button type="button" className="btn-ghost btn-sm" onClick={() => void onRedownload(task)}>重下</button>}<button type="button" aria-label="删除任务" className="p-1.5 rounded-lg text-faint hover:text-danger hover:bg-danger/10" onClick={() => void onDelete([task])}><Icon name="trash" className="w-4 h-4" /></button></div>}
+                  {!editing && <div className="flex items-center gap-1 shrink-0">{(task.status === 'downloading' || task.status === 'paused' || task.status === 'waiting' || task.status === 'error') && <button type="button" className="btn-ghost btn-sm" onClick={() => void onPauseResume(task)}>{task.status === 'downloading' ? '暂停' : task.status === 'error' && task.failedSegments?.length ? '重试失败分片' : '继续'}</button>}{task.status === 'completed' && task.savedToDisk === false && savedTargets.current.has(task.id) && <button type="button" className="btn-ghost btn-sm" onClick={() => void onResave(task)}>保存</button>}{task.status === 'completed' && task.savedToDisk === false && !savedTargets.current.has(task.id) && <button type="button" className="btn-ghost btn-sm" onClick={() => void onRedownload(task)}>重下</button>}{task.status === 'completed' && task.outputPath && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && <><button type="button" className="btn-ghost btn-sm" onClick={() => void openOutput(task.outputPath!, false)}>打开</button><button type="button" className="btn-ghost btn-sm" onClick={() => void openOutput(task.outputPath!, true)}>所在目录</button></>}<button type="button" aria-label="删除任务" className="p-1.5 rounded-lg text-faint hover:text-danger hover:bg-danger/10" onClick={() => void onDelete([task])}><Icon name="trash" className="w-4 h-4" /></button></div>}
                 </div>;
               })}
             </div>}

@@ -1,16 +1,21 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { DesktopMediaLibrary, type DesktopMediaFile } from '@/components/desktop-media-library';
 import { AppShell } from '@/components/app-shell';
+import { MobilePlaybackActions } from '@/components/mobile-playback-actions';
 import { useToast } from '@/components/toast';
 import { clearProgress, db, progressKeyOf, saveProgress } from '@/lib/db';
 import { findMatchingSubtitle, isLocalSubtitleFile, isLocalVideoFile, localMediaFingerprint } from '@/lib/local-media';
 import { decodeSubtitleBytes, subtitleFormatOf, subtitleToVtt } from '@/lib/subtitle';
 import { useAppStore } from '@/lib/store';
 import { cn, formatTime } from '@/lib/utils';
+import { publishRemoteContext, registerRemoteHandler } from '@/lib/family/remote';
 
 interface LocalEntry {
-  file: File;
+  file: File | DesktopMediaFile;
+  nativePath?: string;
   fingerprint: string;
 }
 
@@ -32,6 +37,11 @@ export default function LocalMediaPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [restorePosition, setRestorePosition] = useState(0);
   const active = entries[activeIndex];
+  const loadDesktopFiles = useCallback((files: DesktopMediaFile[]) => {
+    setEntries(files.map((file) => ({ file, nativePath: file.path, fingerprint: localMediaFingerprint(file) })));
+    setSubtitles([]);
+    setActiveIndex(0);
+  }, []);
 
   useEffect(() => {
     directoryInputRef.current?.setAttribute('webkitdirectory', '');
@@ -83,7 +93,7 @@ export default function LocalMediaPage() {
       return;
     }
     if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
-    const nextUrl = URL.createObjectURL(active.file);
+    const nextUrl = active.nativePath ? convertFileSrc(active.nativePath) : URL.createObjectURL(active.file as File);
     videoUrlRef.current = nextUrl;
     setVideoUrl(nextUrl);
     if (subtitleUrlRef.current) URL.revokeObjectURL(subtitleUrlRef.current);
@@ -133,6 +143,14 @@ export default function LocalMediaPage() {
     void saveProgress('local', active.fingerprint, 0, video.currentTime, video.duration);
   };
 
+  useEffect(() => publishRemoteContext({ kind: 'local', title: active?.file.name ?? '本地媒体', episode: activeIndex, totalEpisodes: entries.length }), [active?.file.name, activeIndex, entries.length]);
+  useEffect(() => registerRemoteHandler((command) => {
+    const index = command.type === 'episode' ? command.value : command.type === 'next' ? activeIndex + 1 : command.type === 'prev' ? activeIndex - 1 : undefined;
+    if (index === undefined) return false;
+    if (index < 0 || index >= entries.length) throw new Error('播放列表中没有此视频');
+    setActiveIndex(index); return true;
+  }), [activeIndex, entries.length]);
+
   const sizeText = useMemo(() => {
     if (!active) return '';
     return active.file.size >= 1024 ** 3
@@ -151,6 +169,8 @@ export default function LocalMediaPage() {
               <p className="mt-1.5 text-sm text-muted">视频直接从本机读取，不上传、不复制到 JavaScript 内存，也不参与远程搜索和换源</p>
             </div>
             <div className="flex gap-2">
+            <MobilePlaybackActions disabled={!active} />
+              {active?.nativePath && <button type="button" className="btn-ghost btn-sm" onClick={() => { void import('@tauri-apps/api/core').then(({ invoke }) => invoke('desktop_library_open_external', { path: active.nativePath })).catch((error) => toast(String(error), 'error')); }}>外部播放器</button>}
               <label className="btn-ghost btn-sm cursor-pointer">
                 选择文件
                 <input className="sr-only" type="file" multiple accept="video/*,.mkv,.m4v,.mov,.srt,.ass,.ssa,.vtt" onChange={(event) => importFiles([...event.target.files ?? []])} />
@@ -161,6 +181,7 @@ export default function LocalMediaPage() {
               </label>
             </div>
           </div>
+          <DesktopMediaLibrary onLoad={loadDesktopFiles} />
         </header>
 
         <div className="shell flex-1 min-h-0 pb-5 w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 overflow-hidden">
@@ -221,7 +242,7 @@ export default function LocalMediaPage() {
 
           <aside className="min-h-0 rounded-xl border border-line bg-surface-raised overflow-hidden flex flex-col">
             <div className="p-3 border-b border-line">
-              <h2 className="font-medium text-content">临时播放列表</h2>
+              <h2 className="font-medium text-content">{active?.nativePath ? '媒体库播放列表' : '临时播放列表'}</h2>
               <p className="mt-1 text-xs text-faint">{entries.length ? `${entries.length} 个视频` : '尚未选择文件'}</p>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">

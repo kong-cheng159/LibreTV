@@ -1,5 +1,7 @@
 'use client';
 
+import { useBackAction } from './use-back-action';
+
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
@@ -70,6 +72,7 @@ export function Drawer({
    */
   mobileFull?: boolean;
 }) {
+  useBackAction(open, onClose);
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);

@@ -1,5 +1,8 @@
 'use client';
 
+import { useBackAction } from './use-back-action';
+import { markOverlayNavigation } from '@/lib/navigation-back';
+
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
@@ -22,6 +25,7 @@ import { Icon } from './icon';
  */
 
 export function DetailModal({ item, onClose }: { item: SearchResultItem | null; onClose: () => void }) {
+  useBackAction(Boolean(item), onClose);
   const store = useAppStore();
   const router = useRouter();
   const { toast } = useToast();
@@ -96,6 +100,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const play = (index: number) => {
     if (!detail || !detail.episodes[index]) return;
     if (!useAppStore.getState().privacyMode) addSearchHistory(item.name).catch(() => {});
+    markOverlayNavigation();
     router.push(
       buildWatchUrl({
         sourceKey: item.sourceKey,

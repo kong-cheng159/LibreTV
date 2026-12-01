@@ -1,6 +1,7 @@
 # 依赖与构建
 node_modules/
 .next/
+.next-dev-*/
 out/
 dist/
 coverage/
@@ -76,3 +77,6 @@ src-tauri/resources/standalone/*
 /libretv-*-standalone.tar.gz
 /libretv-*-standalone.zip
 )
+
+# 家庭同步数据库（包含家庭设备和私有同步数据）
+.family/

@@ -7,6 +7,7 @@ import { applyEnvPresets } from '@/lib/subscription-sync';
 import { syncOutboundProxyToServer } from '@/lib/outbound-proxy-sync';
 import type { AuthStatusResponse } from '@/lib/types';
 import { useToast } from './toast';
+import { useBackAction } from './use-back-action';
 
 /**
  * 认证上下文：
@@ -139,6 +140,7 @@ function LoginModal({
   onSuccess: () => void;
   onClose: () => void;
 }) {
+  useBackAction(true, onClose);
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);

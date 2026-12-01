@@ -1,5 +1,7 @@
 'use client';
 
+import { markOverlayNavigation } from '@/lib/navigation-back';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -90,6 +92,7 @@ export function prepareSwitchNavigation(
   );
   const episodeUrl = c.detail.episodes[targetIndex];
   if (!episodeUrl) return null;
+  markOverlayNavigation();
   opts.queryClient.setQueryData(['detail', c.source.key, c.result.vodId, c.source.url], c.detail);
   return buildWatchUrl({
     sourceKey: c.source.key,

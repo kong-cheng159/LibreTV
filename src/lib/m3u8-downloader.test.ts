@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { decryptSegment, PauseResumeController, runDownloadJob, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
+import { DownloadSegmentsError, decryptSegment, PauseResumeController, runDownloadJob, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
 import { parseM3u8Playlist } from './m3u8-parse';
 
 const KEY = crypto.getRandomValues(new Uint8Array(16));
@@ -142,7 +142,7 @@ function jobOptions(overrides: Partial<DownloadJobOptions> = {}): DownloadJobOpt
 }
 
 describe('runDownloadJob · 源站缺片与存储错误', () => {
-  it('分片 404 视为确定性缺失：不重试、立即失败并提示换源', async () => {
+  it('分片 404 不自动重试，保留其他成功分片并提示换源', async () => {
     stubCaches();
     const calls: string[] = [];
     vi.stubGlobal(
@@ -159,10 +159,11 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     const job = runDownloadJob(jobOptions());
     await expect(job).rejects.toThrow(/分片 2 源站缺失/);
     await expect(job).rejects.toThrow(/建议更换来源/);
-    // 不重试：m3u8 一次 + s0 一次 + s1 一次（整集失败后 s2 不再请求）
+    // 缺片只请求一次，其他成功分片仍完成缓存，供手动重试复用。
     expect(calls.filter((u) => u.endsWith('.ts'))).toEqual([
       'https://cdn.example.com/s0.ts',
       'https://cdn.example.com/s1.ts',
+      'https://cdn.example.com/s2.ts',
     ]);
   });
 
@@ -177,12 +178,12 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const job = runDownloadJob(jobOptions());
-    const assertion = expect(job).rejects.toThrow(/已重试 3 次/);
-    await vi.advanceTimersByTimeAsync(10_000);
+    const assertion = expect(job).rejects.toMatchObject({ failedSegments: [1, 2, 3].map((index) => ({ index, message: expect.stringMatching(/已重试 3 次/) })) });
+    await vi.advanceTimersByTimeAsync(20_000);
     await assertion;
 
     const segCalls = fetchMock.mock.calls.filter(([input]) => String(input).endsWith('.ts'));
-    expect(segCalls).toHaveLength(3);
+    expect(segCalls).toHaveLength(9);
     vi.useRealTimers();
   });
 
@@ -318,5 +319,120 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     await expect(runDownloadJob(jobOptions({ url: 'http://cdn.example.com/index.m3u8' }))).rejects.toThrow(
       /混合内容被拦截/
     );
+  });
+});
+
+
+describe('failed segment retry and output preflight', () => {
+  it('retries only missing segments and reconstructs the complete output', async () => {
+    stubCaches();
+    let fail = true;
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.m3u8')) return new Response(PLAYLIST);
+      calls.push(url);
+      return fail && url.endsWith('s1.ts') ? new Response('', { status: 404 }) : new Response(new Uint8Array([71]));
+    }));
+    const error = await runDownloadJob(jobOptions()).catch((error) => error);
+    expect(error).toBeInstanceOf(DownloadSegmentsError);
+    expect(error.failedSegments).toEqual([{ index: 2, message: expect.stringContaining('分片 2') }]);
+    fail = false;
+    calls.length = 0;
+    const write = vi.fn();
+    await runDownloadJob(jobOptions({ target: { ...jobOptions().target, write } }));
+    expect(calls).toEqual(['https://cdn.example.com/s1.ts']);
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+  it('refetches cached segments when the playlist changes', async () => {
+    stubCaches();
+    let playlist = PLAYLIST;
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.m3u8')) return new Response(playlist);
+      calls.push(url);
+      return new Response(new Uint8Array([71]));
+    }));
+    await runDownloadJob(jobOptions());
+    playlist = PLAYLIST.replace('s1.ts', 'replacement.ts');
+    calls.length = 0;
+    await runDownloadJob(jobOptions());
+    expect(calls).toHaveLength(3);
+    expect(calls.some((url) => url.endsWith('replacement.ts'))).toBe(true);
+  });
+  it('checks complete output size before writing and keeps cache after insufficient space', async () => {
+    stubCaches();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('.m3u8') ? new Response(PLAYLIST) : new Response(new Uint8Array([71]))));
+    const write = vi.fn();
+    const ensureSpace = vi.fn(async () => { throw new Error('磁盘空间不足'); });
+    await expect(runDownloadJob(jobOptions({ target: { ...jobOptions().target, write, ensureSpace } }))).rejects.toThrow('磁盘空间不足');
+    expect(ensureSpace).toHaveBeenCalledWith(3);
+    expect(write).not.toHaveBeenCalled();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+    await runDownloadJob(jobOptions());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('BYTERANGE downloads', () => {
+  const rangePlaylist = '#EXTM3U\n#EXT-X-VERSION:4\n#EXTINF:4,\n#EXT-X-BYTERANGE:3@0\nall.ts\n#EXTINF:4,\n#EXT-X-BYTERANGE:3\nall.ts\n#EXT-X-ENDLIST';
+  it('rejects a mismatched Content-Range before writing bytes', async () => {
+    stubCaches(); const write = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('.m3u8') ? new Response(rangePlaylist) : new Response(new Uint8Array(3), { status: 206, headers: { 'Content-Range': 'bytes 10-12/20' } })));
+    await expect(runDownloadJob(jobOptions({ target: { ...jobOptions().target, write } }))).rejects.toThrow('分片失败'); expect(write).not.toHaveBeenCalled();
+  });
+  it('retains per-segment keys and clears encryption on METHOD=NONE', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:8\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:4,\na.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST')));
+    const parsed = await parseM3u8Playlist('https://example.com/p.m3u8'); expect(parsed.mediaSequence).toBe(8); expect(parsed.segments[0].aesConf?.uri).toBe('https://example.com/key'); expect(parsed.segments[1].aesConf).toBeUndefined();
+  });
+  it('downloads byte ranges without Cache Storage on mobile HTTP pages', async () => {
+    vi.stubGlobal('caches', undefined); const write = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => { if (String(input).endsWith('.m3u8')) return new Response(rangePlaylist); const start = new Headers(init?.headers).get('range') === 'bytes=0-2' ? 0 : 3; return new Response(new Uint8Array(3), { status: 206, headers: { 'Content-Range': `bytes ${start}-${start + 2}/6` } }); }));
+    await runDownloadJob(jobOptions({ target: { ...jobOptions().target, write } })); expect(write).toHaveBeenCalledTimes(2);
+  });
+  it('requests distinct ranges for repeated URIs and concatenates only their bytes', async () => {
+    stubCaches(); const ranges: string[] = []; const writes: number[][] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('.m3u8')) return new Response(rangePlaylist);
+      const range = new Headers(init?.headers).get('range')!; ranges.push(range);
+      const start = Number(range.match(/=(\d+)/)![1]);
+      return new Response(new Uint8Array([start, start + 1, start + 2]), { status: 206, headers: { 'Content-Range': `bytes ${start}-${start + 2}/6` } });
+    }));
+    await runDownloadJob(jobOptions({ target: { ...jobOptions().target, write: async (bytes) => { writes.push([...bytes]); } } }));
+    expect(ranges).toEqual(['bytes=0-2', 'bytes=3-5']); expect(writes).toEqual([[0, 1, 2], [3, 4, 5]]);
+  });
+  it('rejects servers that ignore Range instead of saving the entire resource repeatedly', async () => {
+    stubCaches();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('.m3u8') ? new Response(rangePlaylist) : new Response(new Uint8Array(6))));
+    await expect(runDownloadJob(jobOptions())).rejects.toThrow('分片失败');
+  });
+  it('rejects an implicit offset after a different resource', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rangePlaylist.replace('all.ts\n#EXT-X-ENDLIST', 'other.ts\n#EXT-X-ENDLIST'))));
+    await expect(parseM3u8Playlist('https://example.com/test.m3u8')).rejects.toThrow('隐式偏移');
+  });
+  it('loads the fMP4 initialization range once and bypasses TS transmuxing', async () => {
+    stubCaches();
+    const playlist = '#EXTM3U\n#EXT-X-MAP:URI="all.mp4",BYTERANGE="8@0"\n#EXTINF:4,\n#EXT-X-BYTERANGE:3@8\nall.mp4\n#EXT-X-ENDLIST';
+    const writes: number[][] = []; const ranges: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('.m3u8')) return new Response(playlist);
+      const range = new Headers(init?.headers).get('range')!; ranges.push(range);
+      return range === 'bytes=0-7' ? new Response(new Uint8Array([0, 0, 0, 8, 102, 116, 121, 112]), { status: 206, headers: { 'Content-Range': 'bytes 0-7/11' } }) : new Response(new Uint8Array([1, 2, 3]), { status: 206, headers: { 'Content-Range': 'bytes 8-10/11' } });
+    }));
+    await runDownloadJob(jobOptions({ format: 'MP4', target: { ...jobOptions().target, write: async (bytes) => { writes.push([...bytes]); } } }));
+    expect(ranges).toEqual(['bytes=8-10', 'bytes=0-7']); expect(writes).toHaveLength(2); expect(writes[1]).toEqual([1, 2, 3]);
+  });
+  it('invalidates cached ranges when offsets change even if segment URLs stay the same', async () => {
+    stubCaches(); let offset = 0; const seen: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('.m3u8')) return new Response(`#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:3@${offset}\nall.ts\n#EXT-X-ENDLIST`);
+      const range = new Headers(init?.headers).get('range')!; seen.push(range);
+      return new Response(new Uint8Array(3), { status: 206, headers: { 'Content-Range': `bytes ${offset}-${offset + 2}/6` } });
+    }));
+    await runDownloadJob(jobOptions()); offset = 3; await runDownloadJob(jobOptions());
+    expect(seen).toEqual(['bytes=0-2', 'bytes=3-5']);
   });
 });

@@ -12,14 +12,22 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis"],
-    "externalBin": ["binaries/node"],
+    "targets": [
+      "nsis"
+    ],
+    "externalBin": [
+      "binaries/node"
+    ],
     "resources": {
       "resources/standalone/": "standalone/"
     },
@@ -36,7 +44,10 @@
       },
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["SimpChinese", "English"],
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
         "displayLanguageSelector": false,
         "template": "windows/nsis/installer.nsi",
         "customLanguageFiles": {

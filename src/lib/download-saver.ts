@@ -16,6 +16,8 @@ export interface SaveTarget {
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
+  /** 输出前按完整文件大小检查目标磁盘空间。 */
+  ensureSpace?(bytes: number): Promise<void>;
   /**
    * close() 之后可取到的 Blob objectURL，供「保存到设备 / 重新保存」复用。
    * fs 直写恒为 null。
@@ -57,17 +59,19 @@ const DESKTOP_FLUSH_BYTES = 1024 * 1024;
 /**
  * 桌面壳：系统另存为 + 原生追加写。失败（非取消）返回 null，由调用方回退。
  */
-async function createDesktopSaveTarget(filename: string): Promise<SaveTarget | null> {
+async function createDesktopSaveTarget(filename: string, useDefaultDirectory = false): Promise<SaveTarget | null> {
   if (!isTauriRuntime()) return null;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     const ext = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : 'bin';
-    const path = await invoke<string | null>('desktop_download_pick', {
+    const automatic = useDefaultDirectory ? await invoke<{ path: string; id: number } | null>('desktop_download_default', { defaultName: filename }) : null;
+    const path = automatic?.path ?? await invoke<string | null>('desktop_download_pick', {
       defaultName: filename,
       extensions: [ext],
+      useDefaultDirectory,
     });
     if (path == null) throw new UserCancelledError();
-    const id = await invoke<number>('desktop_download_open', { path });
+    const id = automatic?.id ?? await invoke<number>('desktop_download_open', { path });
 
     let pending: Uint8Array[] = [];
     let pendingBytes = 0;
@@ -92,6 +96,7 @@ async function createDesktopSaveTarget(filename: string): Promise<SaveTarget | n
     return {
       kind: 'fs',
       filename: path,
+      ensureSpace: (bytes) => invoke('desktop_download_check_space', { id, bytes }),
       async write(data) {
         if (closed) return;
         pending.push(data);
@@ -100,9 +105,9 @@ async function createDesktopSaveTarget(filename: string): Promise<SaveTarget | n
       },
       async close() {
         if (closed) return;
-        closed = true;
         await flush();
         await invoke('desktop_download_close', { id });
+        closed = true;
       },
       async abort() {
         if (closed) return;
@@ -118,8 +123,8 @@ async function createDesktopSaveTarget(filename: string): Promise<SaveTarget | n
       savedUrl: () => null,
     };
   } catch (err) {
-    if (err instanceof UserCancelledError) throw err;
-    return null;
+    // 桌面写盘失败必须呈现给用户，不能静默切换为内存下载。
+    throw err;
   }
 }
 
@@ -192,8 +197,8 @@ export function createMemoryTarget(filename: string, confirmOverBytes = 500 * 10
  * 选择保存目标并打开写入流。showSaveFilePicker / 桌面另存为必须在用户手势内调用。
  * 用户取消文件选择器时抛出 UserCancelledError。
  */
-export async function pickSaveTarget(filename: string, estimatedBytes?: number): Promise<SaveTarget> {
-  const desktop = await createDesktopSaveTarget(filename);
+export async function pickSaveTarget(filename: string, estimatedBytes?: number, useDefaultDirectory = false): Promise<SaveTarget> {
+  const desktop = await createDesktopSaveTarget(filename, useDefaultDirectory);
   if (desktop) return desktop;
 
   if (supportsFileSystemAccess()) {

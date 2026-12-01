@@ -31,6 +31,8 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
 import { DesktopUpdaterPanel } from './desktop-updater';
+import { ExternalPlayerSettings } from './external-player-settings';
+import { DisplaySettings } from './display-settings';
 import {
   AUTO_REFRESH_MAX_FAIL_STREAK,
   importLocalSourceListFile,
@@ -703,6 +705,7 @@ function PlaybackPanel() {
   return (
     <section className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin">
       <SectionTitle title="播放与过滤" />
+      <div className="mb-3 space-y-3"><DisplaySettings /><ExternalPlayerSettings /></div>
       <div className="space-y-3">
         <ToggleRow
           label="广告切片过滤"

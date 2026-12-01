@@ -25,9 +25,11 @@ export type IconName =
   | 'alert'
   | 'gear'
   | 'home'
-  | 'menu';
+  | 'menu'
+  | 'tv';
 
 const PATHS: Record<IconName, ReactNode> = {
+  tv: <><rect x="3" y="5" width="18" height="13" rx="2" strokeWidth={1.8} /><path d="M8 21h8M12 18v3" strokeWidth={1.8} strokeLinecap="round" /></>,
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
   edit: (
     <path

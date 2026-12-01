@@ -156,6 +156,9 @@ export function AppSidebar({
               <Icon name="link" className={cn('w-[18px] h-[18px] shrink-0', pathname === '/local' && 'text-accent')} />
               <span className="sidebar-label">本地媒体</span>
             </SidebarLink>
+            <SidebarLink href="/libraries" active={pathname.startsWith('/libraries')} onNavigate={onCloseMobile} collapsed={collapsed} title="媒体库"><Icon name="link" className="w-[18px] h-[18px] shrink-0" /><span className="sidebar-label">媒体库</span></SidebarLink>
+            <SidebarLink href="/tv" active={pathname === '/tv'} onNavigate={onCloseMobile} collapsed={collapsed} title="电视模式"><Icon name="tv" className="w-[18px] h-[18px] shrink-0" /><span className="sidebar-label">电视模式</span></SidebarLink>
+            <SidebarLink href="/family" active={pathname === '/family' || pathname === '/remote'} onNavigate={onCloseMobile} collapsed={collapsed} title="家庭互联"><Icon name="link" className="w-[18px] h-[18px] shrink-0" /><span className="sidebar-label">家庭互联</span></SidebarLink>
           </nav>
         </div>
 

@@ -20,7 +20,9 @@ ENV PORT=8080
 ENV HOSTNAME=0.0.0.0
 
 # 非 root 用户
-RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
+RUN addgroup -S nodejs && adduser -S nextjs -G nodejs \
+    && mkdir -p /app/data && chown nextjs:nodejs /app/data
+ENV FAMILY_DB_PATH=/app/data/family.sqlite
 
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static

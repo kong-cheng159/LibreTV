@@ -14,6 +14,8 @@ import { PERSIST_KEY, createThrottledStorage, subscribePersistChanges } from './
  */
 
 export interface AppSettings {
+  displayMode: 'auto' | 'tv';
+  lowPerformance: boolean;
   customAPIs: SourceConfig[];
   selectedKeys: string[];
   yellowFilter: boolean;
@@ -38,6 +40,7 @@ export interface AppSettings {
    * 类名判定与同步见 lib/mini-progress-bar.ts。
    */
   miniProgressBar: boolean;
+  audioLanguagePreferences: Record<string, string>;
   /** 跳过片段：按归一化剧名持久化，详见 lib/skip-marks.ts */
   skipMarks: Record<string, SkipMark>;
   /**
@@ -134,6 +137,14 @@ export interface WatchlistEntry {
   sourceUrl?: string;
   totalEpisodes?: number;
   addedAt: number;
+  lastReadEpisodeCount?: number;
+  lastCheckedAt?: number;
+  updatedAt?: number;
+  lastViewedEpisodeIndex?: number;
+  lastSuccessfulSourceKey?: string;
+  lastSuccessfulSourceUrl?: string;
+  lastSuccessfulVodId?: string;
+  updateError?: string;
 }
 
 /** 直播最近观看条目（上限 20 条，按 url 去重） */
@@ -376,6 +387,8 @@ export const useAppStore = create<AppState>()(
       qualityMap: {},
       envSubsSeen: [],
       selectedKeys: [],
+      displayMode: 'auto',
+      lowPerformance: false,
       yellowFilter: true,
       adFilter: true,
       doubanEnabled: true,
@@ -387,6 +400,7 @@ export const useAppStore = create<AppState>()(
       volumeBoost: false,
       // 细进度条默认开启：这是多年既有行为，新增的只是「可以关掉」的入口
       miniProgressBar: true,
+      audioLanguagePreferences: {},
       skipMarks: {},
       // 自动跳过默认开启，但只有用户真正标记过片段才生效
       autoSkipSegments: true,
@@ -737,8 +751,9 @@ export const useAppStore = create<AppState>()(
       toggleWatchlist: (entry) => {
         const id = entry.id ?? `${entry.sourceKey}_${entry.vodId}`;
         const cur = get().watchlist;
-        if (cur.some((w) => w.id === id)) {
-          set({ watchlist: cur.filter((w) => w.id !== id) });
+        const existing = cur.find((w) => w.id === id || (w.lastSuccessfulSourceKey === entry.sourceKey && w.lastSuccessfulVodId === entry.vodId));
+        if (existing) {
+          set({ watchlist: cur.filter((w) => w.id !== existing.id) });
           return;
         }
         const next: WatchlistEntry = {
@@ -1032,6 +1047,8 @@ export const useAppStore = create<AppState>()(
         sourceHealth: s.sourceHealth,
         qualityMap: s.qualityMap,
         envSubsSeen: s.envSubsSeen,
+        displayMode: s.displayMode,
+        lowPerformance: s.lowPerformance,
         yellowFilter: s.yellowFilter,
         adFilter: s.adFilter,
         doubanEnabled: s.doubanEnabled,
@@ -1041,6 +1058,7 @@ export const useAppStore = create<AppState>()(
         privacyMode: s.privacyMode,
         volumeBoost: s.volumeBoost,
         miniProgressBar: s.miniProgressBar,
+        audioLanguagePreferences: s.audioLanguagePreferences,
         skipMarks: s.skipMarks,
         autoSkipSegments: s.autoSkipSegments,
         imageProxyMode: s.imageProxyMode,
@@ -1173,5 +1191,5 @@ export function isInWatchlist(
   vodId: string
 ): boolean {
   const id = `${sourceKey}_${vodId}`;
-  return state.watchlist.some((w) => w.id === id);
+  return state.watchlist.some((w) => w.id === id || (w.lastSuccessfulSourceKey === sourceKey && w.lastSuccessfulVodId === vodId));
 }

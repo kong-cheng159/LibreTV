@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { usePathname } from 'next/navigation';
 import { AppSidebar } from './app-sidebar';
-import { Icon } from './icon';
+import { TVNavigation } from './tv-navigation';
+import { MobileNavigation } from './mobile-navigation';
+import { useAppStore } from '@/lib/store';
+import Link from 'next/link';
 import { cn } from '@/lib/utils';
 
 const COLLAPSE_KEY = 'libretv-sidebar-collapsed';
@@ -22,9 +24,8 @@ export function AppShell({
   className?: string;
   fill?: boolean;
 }) {
-  const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const tv = useAppStore((state) => state.displayMode === 'tv');
 
   useEffect(() => {
     try {
@@ -40,10 +41,6 @@ export function AppShell({
     return () => document.documentElement.classList.remove('app-shell-lock');
   }, []);
 
-  // 路由切换后收起移动端侧栏
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
 
   const toggleCollapse = useCallback(() => {
     setCollapsed((prev) => {
@@ -58,36 +55,29 @@ export function AppShell({
   }, []);
 
   return (
-    <div className={cn('h-dvh flex overflow-hidden', className)}>
-      <AppSidebar
+    <div className={cn('h-dvh flex overflow-hidden', tv && 'tv-app-shell flex-col', className)}>
+      {tv ? <TVNavigation /> : <div className="hidden lg:contents"><AppSidebar
         collapsed={collapsed}
-        mobileOpen={mobileOpen}
+        mobileOpen={false}
         onToggleCollapse={toggleCollapse}
-        onCloseMobile={() => setMobileOpen(false)}
-      />
+        onCloseMobile={() => {}}
+      /></div>}
 
       <div
         className={cn(
-          'flex-1 min-w-0 min-h-0 main-ambient-bg flex flex-col overflow-x-hidden',
+          'app-shell-main flex-1 min-w-0 min-h-0 main-ambient-bg flex flex-col overflow-x-hidden',
           fill ? 'overflow-hidden' : 'overflow-y-auto'
         )}
+        data-app-scroll
       >
-        <div className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-page/80 backdrop-blur-md border-b border-line/60 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className="flex items-center gap-2 text-content px-2.5 py-1.5 rounded-lg bg-chip/80 border border-line"
-            aria-label="打开菜单"
-          >
-            <Icon name="menu" className="w-4 h-4" />
-            <span className="text-xs font-medium">菜单</span>
-          </button>
-          <span className="text-sm font-bold brand-gradient">LibreTV</span>
-          <div className="w-12" aria-hidden />
-        </div>
+        {!tv && <div className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-page/80 backdrop-blur-md border-b border-line/60 shrink-0">
+          <span className="text-sm font-bold brand-gradient">LibreTV</span><Link href="/remote" className="text-xs text-accent">手机遥控</Link>
+        </div>}
+
 
         {children}
       </div>
+      {!tv && <MobileNavigation />}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import type { SyncRecord } from './family/protocol';
 import Dexie, { type EntityTable } from 'dexie';
 import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
@@ -88,9 +89,13 @@ export interface DownloadTaskEntry {
   completedAt?: number;
   outputPath?: string;
   errorMessage?: string;
+  failedSegments?: Array<{ index: number; message: string }>;
   createdAt: number;
   updatedAt: number;
 }
+
+export interface FamilyLedgerEntry { key: string; household: string; record: SyncRecord; observedHash: string; pending: boolean }
+export interface FamilyCursorEntry { key: string; cursor: number; householdId?: string; deviceId?: string }
 
 export const db = new Dexie('libretv') as Dexie & {
   history: EntityTable<HistoryEntry, 'id'>;
@@ -99,6 +104,9 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  familyLedger: EntityTable<FamilyLedgerEntry, 'key'>;
+  familyCursor: EntityTable<FamilyCursorEntry, 'key'>;
+  libraryCache: EntityTable<{ key: string; data: unknown; updatedAt: number }, 'key'>;
 };
 
 db.version(1).stores({
@@ -117,6 +125,9 @@ db.version(3).stores({
   segmentMeta: 'key, episodeKey, lastAccess',
   downloads: 'id, createdAt',
 });
+
+db.version(4).stores({ familyLedger: 'key, household', familyCursor: 'key' });
+db.version(5).stores({ libraryCache: 'key, updatedAt' });
 
 export const MAX_HISTORY = 100;
 export const MAX_SEARCH_HISTORY = 10;

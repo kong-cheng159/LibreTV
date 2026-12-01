@@ -2,6 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
+import { screenshotFilename, savePlaybackScreenshot, UserCancelledError } from '@/lib/screenshot';
+import { useAppStore } from '@/lib/store';
+import { skipMarkKey } from '@/lib/skip-marks';
 import Hls, { type HlsConfig } from 'hls.js';
 
 import { PlaybackRecovery, describeHlsError } from '@/lib/playback-recovery';
@@ -756,10 +759,29 @@ export function PlayerShell({
     hls.on(Hls.Events.LEVEL_SWITCHED, () => {
       updateHlsQualitySetting(hls);
     });
+    let pendingAudio: { previous: number; target: number; key: string } | undefined;
+    const audioKey = () => skipMarkKey(propsRef.current.title, (propsRef.current.episodeKey ?? propsRef.current.url).replace(/:\d+$/, ''));
+    hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
+      if (!pendingAudio || data.id !== pendingAudio.target) return;
+      const language = hls.audioTracks[data.id]?.lang;
+      const pendingKey = pendingAudio.key;
+      pendingAudio = undefined;
+      if (language && !useAppStore.getState().privacyMode) {
+        useAppStore.setState((state) => ({ audioLanguagePreferences: {
+          ...state.audioLanguagePreferences, [pendingKey]: language,
+        } }));
+      }
+    });
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+      const preference = useAppStore.getState().audioLanguagePreferences[audioKey()];
+      const preferred = preference ? hls.audioTracks.findIndex((track) => track.lang?.toLowerCase() === preference.toLowerCase()) : -1;
+      if (preferred >= 0 && preferred !== hls.audioTrack) {
+        pendingAudio = { previous: hls.audioTrack, target: preferred, key: audioKey() };
+        hls.audioTrack = preferred;
+      }
       if (!artRef.current?.setting || hls.audioTracks.length === 0) return;
       const selector = hls.audioTracks.map((track, index) => ({
-        html: track.name || track.lang || `音轨 ${index + 1}`,
+        html: [track.name || `音轨 ${index + 1}`, track.lang, track.default ? '默认' : ''].filter(Boolean).join(' · '),
         value: index,
         default: index === hls.audioTrack,
       }));
@@ -770,7 +792,10 @@ export function PlayerShell({
         tooltip: selector[hls.audioTrack]?.html ?? '默认',
         selector,
         onSelect(item: { html: string | HTMLElement; value?: number }) {
-          if (typeof item.value === 'number') hls.audioTrack = item.value;
+          if (typeof item.value === 'number' && item.value !== hls.audioTrack) {
+            pendingAudio = { previous: hls.audioTrack, target: item.value, key: audioKey() };
+            hls.audioTrack = item.value;
+          }
           return typeof item.html === 'string' ? item.html : '默认';
         },
       };
@@ -790,6 +815,13 @@ export function PlayerShell({
     });
 
     hls.on(Hls.Events.ERROR, (_evt, data) => {
+      if (pendingAudio && /audioTrack/i.test(data.details)) {
+        const previous = pendingAudio.previous;
+        pendingAudio = undefined;
+        if (previous >= 0 && previous < hls.audioTracks.length) hls.audioTrack = previous;
+        showHint('音轨切换失败，已恢复原音轨');
+        if (!data.fatal) return;
+      }
       lastFailureRef.current = {
         stage: classifyPlaybackFailure(data.type, data.details),
         type: data.type || 'unknown',
@@ -908,7 +940,7 @@ export function PlayerShell({
       // 对齐点播：开启画中画；截图/AirPlay/网页全屏仍关闭；倍速进设置 + 控制条轮换
       pip: true,
       autoMini: true,
-      screenshot: true,
+      screenshot: false,
       setting: true,
       playbackRate: false,
       aspectRatio: false,
@@ -980,6 +1012,20 @@ export function PlayerShell({
       // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
       // 倍速常驻右侧：设置抽屉里仍可精细选，控制条点一下轮换常用档
       controls: [
+        {
+          name: 'screenshot', position: 'right', index: 23,
+          html: '截图', tooltip: '保存当前画面',
+          click: async () => {
+            const current = artRef.current;
+            if (!current) return;
+            try {
+              await savePlaybackScreenshot(current.video, screenshotFilename(propsRef.current.title, propsRef.current.episodeKey, current.currentTime));
+              showHint('截图已保存或交给浏览器下载');
+            } catch (error) {
+              if (!(error instanceof UserCancelledError)) showHint(error instanceof Error ? error.message : '截图失败');
+            }
+          },
+        },
         {
           name: 'prev-episode',
           index: 11,

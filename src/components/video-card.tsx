@@ -151,6 +151,7 @@ export function AggregatedCard({
       <div
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
+        data-focus-key={`group:${group.key}`}
         tabIndex={0}
         aria-expanded={multi ? expanded : undefined}
         onClick={activate}
@@ -365,6 +366,7 @@ export function VideoCard({
       ref={inViewRef}
       className="card cursor-pointer hover:scale-[1.02] hover:shadow-md h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       role="button"
+      data-focus-key={`video:${item.sourceKey}:${item.vodId}`}
       tabIndex={0}
       onClick={onClick}
       onKeyDown={(e) => {

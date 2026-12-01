@@ -102,6 +102,7 @@ export function buildWatchUrl(params: {
   sourceUrl?: string;
   detail?: string;
 }): string {
+  if (params.sourceKey.startsWith('library:')) return `/libraries/watch?${new URLSearchParams({ library: params.sourceKey.slice(8), item: params.vodId || '' })}`;
   const sp = new URLSearchParams();
   sp.set('source', params.sourceKey);
   if (params.vodId) sp.set('id', params.vodId);

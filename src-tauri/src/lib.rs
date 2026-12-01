@@ -1,3 +1,6 @@
+mod family_session;
+mod external_player;
+mod media_library;
 mod download_write;
 
 use std::fs::{self, OpenOptions};
@@ -56,8 +59,22 @@ pub fn run() {
         .manage(DownloadWriteState::default())
         .invoke_handler(tauri::generate_handler![
             save_text_file,
+            family_session::desktop_save_family_session,
+            family_session::desktop_clear_family_session,
+            media_library::desktop_library_load,
+            media_library::desktop_library_add,
+            media_library::desktop_library_refresh,
+            media_library::desktop_library_remove,
+            media_library::desktop_library_open_external,
             open_system_player,
+            external_player::desktop_external_player,
+            external_player::desktop_choose_external_player,
+            open_download_output,
             download_write::desktop_download_pick,
+            download_write::desktop_download_directory,
+            download_write::desktop_download_default,
+            download_write::desktop_download_choose_directory,
+            download_write::desktop_download_check_space,
             download_write::desktop_download_open,
             download_write::desktop_download_write,
             download_write::desktop_download_close,
@@ -116,14 +133,30 @@ pub fn run() {
         });
 }
 
+/// 仅打开已存在的本地视频或其父目录，禁止执行其他文件类型。
+#[tauri::command]
+fn open_download_output(path: String, directory: bool) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("下载文件不存在或已移动".to_string());
+    }
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(extension.as_str(), "mp4" | "ts") {
+        return Err("仅支持打开 MP4 或 TS 下载文件".to_string());
+    }
+    let canonical = path.canonicalize().map_err(|err| err.to_string())?;
+    let target = if directory { canonical.parent().ok_or("文件没有父目录")? } else { canonical.as_path() };
+    opener::open(target).map_err(|err| format!("无法打开下载文件：{err}"))
+}
+
 /// 将 HTTP(S) 媒体地址交给系统默认关联程序。严格限制协议，避免把任意本地命令或文件交给 opener。
 #[tauri::command]
-fn open_system_player(url: String) -> Result<(), String> {
+fn open_system_player(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = Url::parse(&url).map_err(|_| "播放地址无效".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("仅支持 HTTP(S) 播放地址".to_string());
     }
-    opener::open(parsed.as_str()).map_err(|err| format!("无法调用系统播放器：{err}"))
+    external_player::open(&app, parsed.as_str())
 }
 
 /// 站内导航留在窗口里。Tauri 在 Windows 上用 http://tauri.localhost 提供启动页，
@@ -231,6 +264,10 @@ async fn boot(app: AppHandle) -> Result<(), String> {
     }
 
     let config = load_or_create_config(&app)?;
+    #[cfg(target_os = "windows")]
+    let library_key = family_session::library_key(&app)?;
+    #[cfg(not(target_os = "windows"))]
+    let library_key = config.proxy_secret.clone();
     let boot_token = Uuid::new_v4().to_string();
     let log_path = log_path(&app);
     append_log(
@@ -260,8 +297,10 @@ async fn boot(app: AppHandle) -> Result<(), String> {
         .env("DESKTOP_BOOT_TOKEN", &boot_token)
         .env("PASSWORD", &config.password)
         .env("PROXY_SECRET", &config.proxy_secret)
+        .env("LIBRARY_ENCRYPTION_KEY", &library_key)
         .env("COOKIE_SECURE", "false")
         .env("LIVE_ALLOW_PRIVATE", "1")
+        .env("FAMILY_DB_PATH", strip_verbatim(&app.path().app_data_dir().map_err(|err| err.to_string())?.join("family/family.sqlite")))
         .set_process_group(true)
         .spawn()
         .map_err(|err| format!("启动 Node sidecar 失败：{err}"))?;
@@ -308,6 +347,7 @@ async fn boot(app: AppHandle) -> Result<(), String> {
 }
 
 fn navigate_bootstrap(window: &tauri::WebviewWindow, port: u16, token: &str) -> Result<(), String> {
+    let _ = family_session::restore(window.app_handle(), window);
     let url = format!("http://127.0.0.1:{port}/api/desktop-bootstrap?t={token}");
     let parsed = Url::parse(&url).map_err(|err| err.to_string())?;
     window.navigate(parsed).map_err(|err| err.to_string())

@@ -4,6 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
+import { WatchlistUpdater } from './watchlist-updater';
+import { FamilyAgent } from './family-agent';
+import { DisplayController } from './display-controller';
+import { TVPlaybackControls } from './tv-playback-controls';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { DownloadSlotProvider } from './download-slot';
@@ -55,7 +59,7 @@ export function Providers({ children }: { children: ReactNode }) {
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
           <DownloadSlotProvider>
             <GlobalDownloadManager />
-            <AuthProvider>{children}</AuthProvider>
+            <AuthProvider><DisplayController /><TVPlaybackControls /><FamilyAgent /><WatchlistUpdater />{children}</AuthProvider>
           </DownloadSlotProvider>
         </ToastProvider>
       </ThemeProvider>

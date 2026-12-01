@@ -10,11 +10,17 @@ import { makeAbsolute, stripAdGroups, documentBaseURI } from './m3u8';
  * `new URL(相对分片, 相对基址)` 会抛错并原样返回，所以入参要先锚到文档基址。
  */
 
-export interface ParsedSegment {
+export interface ByteRange { offset: number; length: number }
+export interface ParsedResource {
   /** 绝对地址 */
   url: string;
+  byteRange?: ByteRange;
+  aesConf?: AesConf;
+}
+export interface ParsedSegment extends ParsedResource {
   /** EXTINF 时长（秒）；缺失时为 0 */
   duration: number;
+  initMap?: ParsedResource;
 }
 
 export interface ParsedVariant {
@@ -92,14 +98,25 @@ function parseAesConf(line: string): AesConf | undefined {
   const method = line.match(/METHOD=([^,]+)/)?.[1];
   if (!method || method === 'NONE') return undefined;
   const uri = line.match(/URI="([^"]+)"/)?.[1];
-  if (!uri) return undefined;
+  if (!uri) throw new Error('加密配置缺少密钥 URI');
   const iv = line.match(/IV=0[xX]([0-9a-fA-F]+)/)?.[1];
+  if (/\bIV=/.test(line) && (!iv || iv.length > 32 || !new RegExp(`IV=0[xX]${iv}(?:,|$)`).test(line))) throw new Error('加密 IV 格式无效');
   return { method, uri, iv };
 }
 
 export interface ParseOptions {
   /** 剔除广告段（URL 特征的中插段 + 片头无特征插入段）；缺省 true */
   stripLeadAd?: boolean;
+  signal?: AbortSignal;
+}
+
+export function parseByteRange(value: string, previous?: ParsedResource, url?: string): ByteRange {
+  const match = value.match(/^(\d+)(?:@(\d+))?$/);
+  if (!match) throw new Error('BYTERANGE 格式无效');
+  const length = Number(match[1]);
+  const offset = match[2] !== undefined ? Number(match[2]) : previous?.byteRange && previous.url === url ? previous.byteRange.offset + previous.byteRange.length : NaN;
+  if (!Number.isSafeInteger(length) || length < 1 || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + length)) throw new Error('BYTERANGE 偏移无效：隐式偏移必须紧接同一资源的前一分片');
+  return { offset, length };
 }
 
 /** 解析播放列表：master 递归选档，media 输出分片清单。fetch 失败 / 超限直接抛错由调用方降级 */
@@ -114,10 +131,12 @@ export async function parseM3u8Playlist(
   // 否则 new URL(相对分片, 相对基址) 抛错，segments[].url 就停留在相对形式，
   // 与 hls.js 按绝对清单地址解析出的同一个分片不再是同一个缓存 key
   const base = makeAbsolute(url, documentBaseURI());
-  const res = await fetch(base, { headers: { Accept: '*/*' } });
+  const res = await fetch(base, { headers: { Accept: '*/*' }, signal: opts?.signal });
   if (!res.ok) throw new Error(`m3u8 拉取失败：HTTP ${res.status}`);
   // 剔除片头广告段要在统计时长/分片之前做，下载产物才不会带上广告
-  const text = opts?.stripLeadAd === false ? await res.text() : stripAdGroups(await res.text());
+  const rawText = await res.text();
+  // 删除加密或字节范围分片会改变 CBC 序号/隐式偏移，保守保留原清单。
+  const text = opts?.stripLeadAd === false || /#EXT-X-(KEY|MAP|BYTERANGE)/.test(rawText) ? rawText : stripAdGroups(rawText);
 
   // —— master：收集变体，选档后递归 ——
   if (text.includes('#EXT-X-STREAM-INF')) {
@@ -156,17 +175,28 @@ export async function parseM3u8Playlist(
   let aesConf: AesConf | undefined;
   let byterange = false;
   let pendingDuration = 0;
+  let pendingRange: string | undefined;
+  let initMap: ParsedResource | undefined;
   const mediaSequence = parseInt(text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)/m)?.[1] || '0', 10) || 0;
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-KEY')) {
-      // 取最后一次出现的 KEY（逐段换 key 的源不在支持范围）
       const conf = parseAesConf(line);
-      if (conf) aesConf = { ...conf, uri: makeAbsolute(conf.uri, base) };
+      aesConf = conf ? { ...conf, uri: makeAbsolute(conf.uri, base) } : undefined;
+      continue;
+    }
+    if (line.startsWith('#EXT-X-MAP:')) {
+      const uri = line.match(/URI="([^"]+)"/)?.[1];
+      if (!uri) throw new Error('初始化片段缺少 URI');
+      const mapUrl = makeAbsolute(uri, base);
+      const range = line.match(/BYTERANGE="([^"]+)"/)?.[1];
+      if (aesConf?.method === 'AES-128' && !aesConf.iv) throw new Error('加密初始化片段必须提供显式 IV');
+      initMap = { url: mapUrl, aesConf, ...(range ? { byteRange: parseByteRange(range.includes('@') ? range : `${range}@0`) } : {}) };
       continue;
     }
     if (line.startsWith('#EXT-X-BYTERANGE')) {
       byterange = true;
+      pendingRange = line.slice(line.indexOf(':') + 1).trim();
       continue;
     }
     if (line.startsWith('#EXTINF:')) {
@@ -174,10 +204,13 @@ export async function parseM3u8Playlist(
       continue;
     }
     if (!line || line.startsWith('#')) continue;
-    segments.push({ url: makeAbsolute(line, base), duration: pendingDuration });
+    const segmentUrl = makeAbsolute(line, base);
+    segments.push({ url: segmentUrl, duration: pendingDuration, aesConf, initMap, ...(pendingRange ? { byteRange: parseByteRange(pendingRange, segments.at(-1), segmentUrl) } : {}) });
     pendingDuration = 0;
+    pendingRange = undefined;
   }
   if (!segments.length) throw new Error('m3u8 未解析到分片');
+  if (pendingRange !== undefined) throw new Error('BYTERANGE 缺少对应的媒体分片');
   return {
     segments,
     aesConf,

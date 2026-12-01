@@ -1,0 +1,107 @@
+# Task Plan: TV, mobile, external libraries and BYTERANGE downloads
+
+## Goal
+Implement the four user-prioritized modules: TV layout/navigation, mobile layout/playback/storage, WebDAV/Jellyfin/Emby libraries, and BYTERANGE download support. Subtitles/danmaku remain deferred.
+
+## Next Step
+Four priority modules implemented and automatically verified. Next: physical TV/mobile/NAS acceptance; remaining family roadmap is not part of this batch.
+
+## Current Phase
+Phases 10–13 complete; physical acceptance pending
+
+## Phases
+
+### Phase 1: Requirements & Discovery
+- [x] Understand user intent
+- [x] Identify constraints
+- [x] Document in findings.md
+- **Status:** complete
+
+### Phase 2: Planning & Structure
+- [x] Define approach
+- [x] Create project structure
+- **Status:** complete
+
+### Phase 3: Implementation
+- [x] Execute the plan
+- [x] Write to files before executing
+- **Status:** complete
+
+### Phase 4: Testing & Verification
+- [x] Verify requirements met
+- [x] Document test results
+- **Status:** complete
+
+### Phase 5: Delivery
+- [x] Review outputs
+- [x] Deliver to user
+- **Status:** complete
+
+## Decisions Made
+| Decision | Rationale |
+|----------|-----------|
+
+## Errors Encountered
+| Error | Resolution |
+|-------|------------|
+| Cargo asset protocol dependency missing in offline mode | Authorized dependency fetch; cargo check and tests passed |
+| Next family CSRF check used internal localhost URL | Derive request origin from Host; actual Next pairing flow passes |
+| Vite does not recognize node:sqlite | Load lazily through Node builtin accessor; Node 22 standalone verified |
+| Browser daemon pipe EPERM / ENOENT | Browser interaction verification unavailable; route compilation and automated tests passed |
+
+### Phase 6: Watchlist updates and roadmap status
+- [x] Detect updates with bounded requests and source fallback
+- [x] Show unread episodes, recent updates, and mark-read controls
+- [x] Verify behavior and update roadmap
+- **Status:** complete
+
+### Phase 7: Local library and platform capabilities
+- [x] Persistent desktop directory scanning and media index
+- [x] Platform capabilities and custom external player
+- **Status:** complete
+
+### Phase 8: Family connectivity
+- [x] SQLite persistence, incremental records, tombstones and conflict resolution
+- [x] Confirmed PIN pairing, device list, rename and revoke
+- [x] Optional LAN-only HTTP/WebSocket gateway
+- [x] Client sync, remote page and playback integration
+- [x] Integration/security tests and documentation
+- **Status:** complete
+
+### Phase 9: Remaining family roadmap
+- [ ] DLNA casting
+- [ ] Profiles and parental controls
+- [ ] Connecting an independent Tauri client directly to a different household host
+- **Status:** pending
+
+### Phase 10: BYTERANGE download compatibility
+- [x] Parse explicit/implicit ranges and initialization maps
+- [x] Range requests, integrity checks, cache isolation and retries
+- [x] TS/fMP4 output and regression tests
+- **Status:** complete
+
+### Phase 11: TV experience
+- [x] Explicit TV mode, dedicated home and navigation layout
+- [x] Spatial focus, modal focus scopes, back handling and focus restoration
+- [x] Low-performance settings and tests
+- **Status:** complete
+
+### Phase 12: Mobile experience
+- [x] Safe-area bottom navigation and reachable actions
+- [x] Landscape playback action and consistent back behavior
+- [x] Mobile storage capability feedback and download handling
+- **Status:** complete
+
+### Phase 13: External media libraries
+- [x] Encrypted credential storage and scoped upstream requests
+- [x] WebDAV, Jellyfin and Emby browse/search/playback adapters
+- [x] Progress/favorites, metadata cache and library UI
+- [x] Integration tests, production build and updated docs
+- **Status:** complete
+
+## Current scope
+Subtitles and danmaku deferred by user. Prioritize the four selected modules before DLNA, Profiles and standalone cross-host desktop mode; only mark implemented and verified features complete.
+
+
+## Acceptance limits
+Physical TV remote, Android/iOS orientation/storage behavior, real Jellyfin/Emby transcoding and installed-app update acceptance remain pending. Automated fixtures are not physical-device acceptance. Unsupported download encodings and changing initialization maps are explicitly rejected; subtitles and danmaku remain deferred.

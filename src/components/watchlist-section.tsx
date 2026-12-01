@@ -6,6 +6,10 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { SmartImage } from './smart-image';
 import { db } from '@/lib/db';
 import { buildWatchUrl, cn } from '@/lib/utils';
+import { unreadEpisodes } from '@/lib/watchlist-updates';
+import { markWatchlistRead, refreshWatchlistUpdates } from '@/lib/watchlist-sync';
+import { useAuth } from './auth';
+import { useToast } from './toast';
 import { resolveSource, useAppStore, type WatchlistEntry } from '@/lib/store';
 
 /**
@@ -13,6 +17,19 @@ import { resolveSource, useAppStore, type WatchlistEntry } from '@/lib/store';
  */
 export function WatchlistSection({ className }: { className?: string }) {
   const watchlist = useAppStore((s) => s.watchlist);
+  const privacyMode = useAppStore((s) => s.privacyMode);
+  const { verified } = useAuth();
+  const { toast } = useToast();
+  const [checking, setChecking] = useState(false);
+  const recent = useMemo(() => watchlist.filter((entry) => unreadEpisodes(entry) > 0).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)), [watchlist]);
+  const refresh = async () => {
+    setChecking(true);
+    try {
+      const result = await refreshWatchlistUpdates(true);
+      toast(`已检查 ${result.checked} 部${result.failed ? `，${result.failed} 部检查失败` : ''}`, result.failed ? 'warning' : 'success');
+    } catch { toast('检查更新失败', 'error'); }
+    finally { setChecking(false); }
+  };
   const ids = useMemo(() => watchlist.map((w) => w.id), [watchlist]);
 
   const historyById = useLiveQuery(
@@ -33,13 +50,14 @@ export function WatchlistSection({ className }: { className?: string }) {
 
   return (
     <section className={cn('shell py-3 sm:py-4 shrink-0', className)} aria-label="我的追剧">
-      <h2 className="section-title text-left mb-3">我的追剧</h2>
+      <div className="flex items-center justify-between gap-3 mb-3"><h2 className="section-title text-left">我的追剧</h2><button type="button" disabled={checking || !verified || privacyMode} className="btn-ghost btn-sm" onClick={() => void refresh()}>{checking ? '检查中…' : '检查更新'}</button></div>
+      {recent.length > 0 && <div className="mb-4"><h3 className="text-sm text-muted mb-2">最近更新</h3><ul className="flex gap-3 overflow-x-auto scrollbar-thin pb-1">{recent.map((entry) => <WatchlistCard key={entry.id} entry={entry} episodeIndex={historyById?.[entry.id]?.episodeIndex ?? entry.lastViewedEpisodeIndex ?? 0} />)}</ul></div>}
       <ul className="flex gap-3 overflow-x-auto scrollbar-thin pb-1 overscroll-x-contain">
         {watchlist.map((entry) => (
           <WatchlistCard
             key={entry.id}
             entry={entry}
-            episodeIndex={historyById?.[entry.id]?.episodeIndex ?? 0}
+            episodeIndex={historyById?.[entry.id]?.episodeIndex ?? entry.lastViewedEpisodeIndex ?? 0}
           />
         ))}
       </ul>
@@ -60,13 +78,14 @@ function WatchlistCard({
   const envSources = useAppStore((s) => s.envSources);
   const [imgFailed, setImgFailed] = useState(false);
 
-  const source = resolveSource({ customAPIs, envSources }, entry.sourceKey, {
-    url: entry.sourceUrl,
+  const playbackSourceKey = entry.lastSuccessfulSourceKey ?? entry.sourceKey;
+  const source = resolveSource({ customAPIs, envSources }, playbackSourceKey, {
+    url: entry.lastSuccessfulSourceUrl ?? entry.sourceUrl,
   });
 
   const href = buildWatchUrl({
-    sourceKey: entry.sourceKey,
-    vodId: entry.vodId,
+    sourceKey: playbackSourceKey,
+    vodId: entry.lastSuccessfulVodId ?? entry.vodId,
     index: episodeIndex,
     title: entry.title,
     sourceUrl: source?.url ?? entry.sourceUrl,
@@ -77,9 +96,11 @@ function WatchlistCard({
     <li className="shrink-0 w-[132px] sm:w-[148px]">
       <Link
         href={href}
+        onClick={() => markWatchlistRead(entry.id)}
         className="group block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded-xl"
       >
-        <div className="poster-card-frame aspect-[2/3] w-full">
+        <div className="poster-card-frame aspect-[2/3] w-full relative">
+          {unreadEpisodes(entry) > 0 && <span className="absolute top-2 right-2 z-10 rounded bg-accent px-1.5 py-0.5 text-xs text-white">新增 {unreadEpisodes(entry)} 集</span>}
           {entry.pic && !imgFailed ? (
             <SmartImage
               url={entry.pic}
@@ -111,6 +132,8 @@ function WatchlistCard({
           )}
         </div>
       </Link>
+      {entry.updateError && <p className="mt-1 text-[11px] text-warning line-clamp-2" title={entry.updateError}>更新检查失败：{entry.updateError}</p>}
+      {unreadEpisodes(entry) > 0 && <button type="button" className="mt-1 text-xs text-accent" onClick={() => markWatchlistRead(entry.id)}>标记已读</button>}
     </li>
   );
 }

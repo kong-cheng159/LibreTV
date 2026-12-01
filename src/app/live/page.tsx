@@ -24,6 +24,8 @@ import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
+import { MobilePlaybackActions } from '@/components/mobile-playback-actions';
+import { publishRemoteContext, registerRemoteHandler } from '@/lib/family/remote';
 
 /**
  * 直播页：左侧播放器 + 频道信息 + 节目单；右侧频道侧栏。
@@ -172,6 +174,14 @@ function LiveContent() {
 
   const goPrevChannel = useCallback(() => switchChannelByOffset(-1), [switchChannelByOffset]);
   const goNextChannel = useCallback(() => switchChannelByOffset(1), [switchChannelByOffset]);
+
+  useEffect(() => publishRemoteContext({ kind: 'live', title: currentChannel?.name ?? '直播', channels: channels.slice(0, 1000).map((channel) => ({ name: channel.name, group: channel.group })) }), [currentChannel?.name, channels]);
+  useEffect(() => registerRemoteHandler((command) => {
+    if (command.type === 'livePrev') { goPrevChannel(); return true; }
+    if (command.type === 'liveNext') { goNextChannel(); return true; }
+    if (command.type === 'liveSelect') { const channel = channels[command.value]; if (!channel) throw new Error('频道不存在'); selectChannel(channel); return true; }
+    return false;
+  }), [goPrevChannel, goNextChannel, channels, selectChannel]);
 
   const resolveChannelByZapNumber = useCallback((list: LiveChannelItem[], num: number): LiveChannelItem | undefined => {
     if (num <= 0) return undefined;
@@ -324,6 +334,7 @@ function LiveContent() {
         <PageSearchBar />
       </div>
       <main className="flex-1 shell py-4">
+        <div className="lg:hidden px-4 pt-2"><MobilePlaybackActions disabled={!currentChannel} /></div>
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* 主栏：播放器 + 信息条 + 节目单 */}
           <div className="min-w-0">
