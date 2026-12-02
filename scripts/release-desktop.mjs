@@ -18,18 +18,10 @@ const VERSION_FILES = [
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const executable = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
-    const quote = (value) => {
-      const text = String(value);
-      return /[\s"]/.test(text) ? `"${text.replaceAll('"', '\\"')}"` : text;
-    };
-    const spawnCommand = process.platform === 'win32' ? 'cmd.exe' : executable;
-    const spawnArgs = process.platform === 'win32'
-      ? ['/d', '/s', '/c', [executable, ...args].map(quote).join(' ')]
-      : args;
-    const child = spawn(spawnCommand, spawnArgs, {
+    const child = spawn(executable, args, {
       cwd: ROOT,
       stdio: options.capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      shell: false,
+      shell: process.platform === 'win32',
       env: process.env,
     });
     let output = '';
@@ -126,7 +118,7 @@ try {
 }
 
 await run('git', ['add', '--', ...VERSION_FILES]);
-await run('git', ['commit', '--allow-empty', '-m', `release: ${tag}`]);
+await run('git', ['commit', '--allow-empty', '-m', `"release: ${tag}"`]);
 await run('git', ['tag', '-a', tag, '-m', `LibreTV ${version}`]);
 
 console.log(`\n正在推送 ${branch} 和 ${tag}，GitHub Actions 将开始桌面热更新构建……`);
