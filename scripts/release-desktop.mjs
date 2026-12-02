@@ -119,7 +119,7 @@ try {
 
 await run('git', ['add', '--', ...VERSION_FILES]);
 await run('git', ['commit', '--allow-empty', '-m', `"release: ${tag}"`]);
-await run('git', ['tag', '-a', tag, '-m', `LibreTV ${version}`]);
+await run('git', ['tag', '-a', tag, '-m', `"LibreTV ${version}"`]);
 
 console.log(`\n正在推送 ${branch} 和 ${tag}，GitHub Actions 将开始桌面热更新构建……`);
 await run('git', ['push', 'origin', branch, tag]);
