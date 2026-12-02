@@ -8,13 +8,21 @@ export function ExternalPlayerSettings() {
   const [busy, setBusy] = useState(false);
   const { toast } = useToast();
   const { platform } = useDeviceCapabilities();
+  const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   useEffect(() => {
-    if (platform !== 'windows') return;
+    if (platform !== 'windows' || !isDesktop) return;
     setEnabled(true);
-    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<string | null>('desktop_external_player')).then(setPath).catch(() => toast('无法读取播放器配置', 'error'));
-  }, [toast, platform]);
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke<string | null>('desktop_external_player'))
+      .then(setPath)
+      .catch(() => setPath(null));
+  }, [toast, platform, isDesktop]);
   if (!enabled) return null;
   const choose = async (reset: boolean) => {
+    if (!isDesktop) {
+      toast('外部播放器配置仅支持桌面端应用', 'info');
+      return;
+    }
     setBusy(true);
     try {
       const { invoke } = await import('@tauri-apps/api/core');

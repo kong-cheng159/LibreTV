@@ -9,12 +9,22 @@ description = "允许前端将 HTTP(S) 媒体地址交给系统默认播放器"
 commands.allow = ["open_system_player"]
 
 [[permission]]
+identifier = "allow-desktop-external-player"
+description = "允许前端读取和选择桌面外部播放器"
+commands.allow = ["desktop_external_player", "desktop_choose_external_player"]
+
+[[permission]]
 identifier = "allow-desktop-download-write"
-description = "允许前端流式下载直写到用户选定的本地文件"
+description = "允许前端管理下载目录、检查空间、流式写盘及打开已下载文件"
 commands.allow = [
+  "desktop_download_directory",
+  "desktop_download_choose_directory",
+  "desktop_download_default",
+  "desktop_download_check_space",
   "desktop_download_pick",
   "desktop_download_open",
   "desktop_download_write",
   "desktop_download_close",
-  "desktop_download_abort"
+  "desktop_download_abort",
+  "open_download_output"
 ]

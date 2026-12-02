@@ -120,7 +120,10 @@ export interface SSRFProtectionContext {
   allowPrivate?: boolean;
 }
 
-const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
+// fetch 包装器是进程级的，所有路由实例必须使用同一个请求作用域。
+const STORAGE_KEY = Symbol.for('libretv.ssrf.storage');
+const storages = globalThis as unknown as Record<symbol, AsyncLocalStorage<SSRFProtectionContext>>;
+const ssrfStorage = storages[STORAGE_KEY] ??= new AsyncLocalStorage<SSRFProtectionContext>();
 
 /**
  * 创建受连接级 SSRF / DNS Rebinding 防护的专用 undici Agent。
@@ -209,6 +212,25 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
 
 const GLOBAL_FETCH_WRAPPED = Symbol.for('libretv.ssrf.fetch.wrapped');
 
+/** 显式选择代理/安全连接器，不依赖 Next 会在重新编译时重置的全局 fetch。 */
+export async function fetchWithSSRFProtection(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  options: { allowPrivate?: boolean } = {}
+): Promise<Response> {
+  const agent = createOutboundProxyAgent() ?? createSSRFAgent(options);
+  try {
+    const response = await undiciFetch(input as Parameters<typeof undiciFetch>[0], {
+      ...(init as object), dispatcher: agent,
+    });
+    void agent.close().catch(() => {});
+    return response as unknown as Response;
+  } catch (error) {
+    void agent.destroy().catch(() => {});
+    throw error;
+  }
+}
+
 /**
  * 安装安全的 fetch SSRF 防护包装器。
  * 仅在 runWithSSRFProtection 激活的作用域内生效，自动注入安全专用的 Agent，
@@ -226,9 +248,10 @@ const GLOBAL_FETCH_WRAPPED = Symbol.for('libretv.ssrf.fetch.wrapped');
  * 用同一份 undici 的 fetch 之后，运行时内置 undici 怎么换代都影响不到这里。
  */
 export function installFetchSSRFProtection(): void {
-  const g = globalThis as unknown as Record<symbol, boolean>;
-  if (g[GLOBAL_FETCH_WRAPPED]) return;
-  g[GLOBAL_FETCH_WRAPPED] = true;
+  const g = globalThis as unknown as Record<symbol, boolean | number>;
+  // v2 使用共享的 AsyncLocalStorage；允许开发热更新替换旧版的模块私有作用域包装器。
+  if (g[GLOBAL_FETCH_WRAPPED] === 2) return;
+  g[GLOBAL_FETCH_WRAPPED] = 2;
 
   const originalFetch = globalThis.fetch;
 
@@ -241,23 +264,7 @@ export function installFetchSSRFProtection(): void {
       return originalFetch(input, init);
     }
 
-    // 出站代理开启时走 ProxyAgent（连本地 Clash 等）；否则用 SSRF Agent 直连并拦内网
-    const proxyAgent = createOutboundProxyAgent();
-    const agent = proxyAgent ?? createSSRFAgent({ allowPrivate: ctx.allowPrivate });
-    try {
-      // input/init 走 undici 自己的重载签名：DOM 的 Request 类型与 undici 的
-      // Request 类型在 duplex 上要求不同，直接传会报类型不兼容，这里只是同族对象互转
-      const res = await undiciFetch(input as Parameters<typeof undiciFetch>[0], {
-        ...(init as object),
-        dispatcher: agent,
-      });
-      // 收到响应后优雅计划关闭 Agent，避免连接池跨请求保留
-      agent.close().catch(() => {});
-      return res as unknown as Response;
-    } catch (err) {
-      agent.destroy().catch(() => {});
-      throw err;
-    }
+    return fetchWithSSRFProtection(input, init, { allowPrivate: ctx.allowPrivate });
   };
 }
 

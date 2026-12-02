@@ -24,7 +24,7 @@
 | 外部媒体库 | ✅ 本轮接入，待真实服务验收 | WebDAV Basic/Digest/Bearer、Jellyfin/Emby 浏览搜索/播放/进度/收藏、服务器转码入口、加密凭据及元数据缓存 |
 | BYTERANGE 下载 | ✅ 本轮已实现 | 显式/隐式范围、206 完整性校验、MAP 初始化段、TS/fMP4、逐段 AES-128 与范围缓存指纹；不支持格式明确拒绝 |
 
-当前自动检查：TypeScript 通过、ESLint 无错误（5 条既有警告）；64 个测试文件共 768 项 Vitest 测试通过；Rust/Tauri `cargo check` 及 6 项原生测试通过。测试进程临时清除继承的 HTTP 代理，避免干扰 SSRF 测试。Windows 桌面真实交互与安装包验收尚未完成。
+当前自动检查：TypeScript 通过、ESLint 无错误（5 条既有警告）；67 个测试文件共 771 项 Vitest 测试通过；Rust/Tauri `cargo check` 及 6 项原生测试通过。测试进程临时清除继承的 HTTP 代理，避免干扰 SSRF 测试。Windows 桌面真实交互与安装包验收尚未完成。
 
 ## 1. 项目目标
 

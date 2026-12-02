@@ -105,3 +105,9 @@ Subtitles and danmaku deferred by user. Prioritize the four selected modules bef
 
 ## Acceptance limits
 Physical TV remote, Android/iOS orientation/storage behavior, real Jellyfin/Emby transcoding and installed-app update acceptance remain pending. Automated fixtures are not physical-device acceptance. Unsupported download encodings and changing initialization maps are explicitly rejected; subtitles and danmaku remain deferred.
+
+### Phase 14: Navigation and workspace separation
+- [x] Separate source management and system preference modules/routes
+- [x] Group media, personal and family navigation across desktop/mobile/TV
+- [x] Preserve existing entry routes and user data; verify builds and regression
+- **Status:** complete

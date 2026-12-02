@@ -350,7 +350,7 @@ export function DisplayController() {
       }
       if ((event.key === 'ContextMenu' || event.key === 'Menu') && !editable) {
         event.preventDefault();
-        router.push('/settings');
+        router.push('/settings/playback');
       }
     };
     window.addEventListener('focusin', focus);

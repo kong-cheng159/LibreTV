@@ -1,4 +1,6 @@
 'use client';
+import { SectionNavigation } from '@/components/section-navigation';
+import { mediaLinks } from '@/lib/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -154,6 +156,7 @@ export default function LibrariesPage() {
             添加媒体库
           </button>
         </header>
+        <SectionNavigation label="媒体库分类" links={mediaLinks} />
         <nav aria-label="选择媒体库" className="flex flex-wrap gap-2">
           {libraries.map((library) => (
             <button

@@ -1,3 +1,8 @@
+import * as undici from 'undici';
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  return { ...actual, fetch: vi.fn(actual.fetch) };
+});
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
@@ -14,41 +19,63 @@ const MASTER = [
   '',
 ].join('\n');
 
-const MEDIA = ['#EXTM3U', '#EXT-X-TARGETDURATION:6', '#EXTINF:6.0,', 'seg1.ts', ''].join('\n');
+const MEDIA = [
+  '#EXTM3U',
+  '#EXT-X-TARGETDURATION:6',
+  '#EXTINF:6.0,',
+  'seg1.ts',
+  '',
+].join('\n');
 
 const HTML = '<!doctype html><html><body>error</body></html>';
 
 function jsonRes(body: string, contentType: string, status = 200): Response {
-  return new Response(body, { status, headers: { 'content-type': contentType } });
+  return new Response(body, {
+    status,
+    headers: { 'content-type': contentType },
+  });
 }
 
 /** 按 URL 分发的上游 mock：master / media / segment 正常，fake 站返回 HTML */
 function mockUpstream(): { fn: ReturnType<typeof vi.fn> } {
   const fn = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.includes('/master.m3u8')) return jsonRes(MASTER, 'application/vnd.apple.mpegurl');
-    if (url.includes('/media.m3u8')) return jsonRes(MEDIA, 'application/vnd.apple.mpegurl');
+    if (url.includes('/master.m3u8'))
+      return jsonRes(MASTER, 'application/vnd.apple.mpegurl');
+    if (url.includes('/media.m3u8'))
+      return jsonRes(MEDIA, 'application/vnd.apple.mpegurl');
     if (url.includes('/seg1.ts')) {
-      return new Response('binary', { status: 206, headers: { 'content-type': 'video/mp2t' } });
+      return new Response('binary', {
+        status: 206,
+        headers: { 'content-type': 'video/mp2t' },
+      });
     }
-    if (url.includes('/fake-page.m3u8')) return jsonRes(HTML, 'text/html; charset=utf-8');
-    if (url.includes('/fake-stream.flv')) return jsonRes(HTML, 'text/html; charset=utf-8');
-    return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    if (url.includes('/fake-page.m3u8'))
+      return jsonRes(HTML, 'text/html; charset=utf-8');
+    if (url.includes('/fake-stream.flv'))
+      return jsonRes(HTML, 'text/html; charset=utf-8');
+    return new Response('not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain' },
+    });
   });
-  vi.stubGlobal('fetch', fn);
+  mockNetwork('fetch', fn);
   return { fn };
 }
 
 function makeRequest(urls: string[], stream: boolean): Request {
   const { token } = signSession();
-  return new Request(`https://local.test/api/live/probe${stream ? '?stream=1' : ''}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      cookie: `${SESSION_COOKIE}=${token}`,
-    },
-    body: JSON.stringify({ urls }),
-  });
+  return new Request(
+    `https://local.test/api/live/probe${stream ? '?stream=1' : ''}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        cookie: `${SESSION_COOKIE}=${token}`,
+      },
+      body: JSON.stringify({ urls }),
+    }
+  );
 }
 
 async function readNdjson(res: Response) {
@@ -66,13 +93,17 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(undici.fetch).mockReset();
   vi.unstubAllGlobals();
 });
 
 describe('POST /api/live/probe', () => {
   it('stream=1 以 NDJSON 逐条返回，并解析 master 的 CODECS', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://iptv.test/master.m3u8'], true));
+    const res = await POST(
+      makeRequest(['https://iptv.test/master.m3u8'], true)
+    );
     expect(res.headers.get('content-type')).toContain('application/x-ndjson');
 
     const lines = await readNdjson(res);
@@ -87,7 +118,9 @@ describe('POST /api/live/probe', () => {
 
   it('非流式请求保持原有 JSON 结构（向后兼容）', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://iptv.test/master.m3u8?json=1'], false));
+    const res = await POST(
+      makeRequest(['https://iptv.test/master.m3u8?json=1'], false)
+    );
     const data = (await res.json()) as { results: Record<string, unknown>[] };
     expect(data.results).toHaveLength(1);
     expect(data.results[0]).toMatchObject({ ok: true, level: 'segment' });
@@ -95,7 +128,9 @@ describe('POST /api/live/probe', () => {
 
   it('返回 HTML 的伪 m3u8 判为不可用', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://fake.test/fake-page.m3u8'], true));
+    const res = await POST(
+      makeRequest(['https://fake.test/fake-page.m3u8'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('不是有效的 m3u8');
@@ -103,7 +138,9 @@ describe('POST /api/live/probe', () => {
 
   it('返回 HTML 的伪直链判为不可用（content-type 校验）', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://fake.test/fake-stream.flv'], true));
+    const res = await POST(
+      makeRequest(['https://fake.test/fake-stream.flv'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('不是流媒体');
@@ -126,14 +163,17 @@ describe('POST /api/live/probe', () => {
   });
 
   it('重定向到错误占位资源（令牌失效）时判为不可用', async () => {
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/channel/expired')) {
           return new Response(null, {
             status: 302,
-            headers: { location: 'https://static.err.test/status/error_account_pirated.mp4' },
+            headers: {
+              location:
+                'https://static.err.test/status/error_account_pirated.mp4',
+            },
           });
         }
         return new Response('mp4-bytes', {
@@ -142,14 +182,16 @@ describe('POST /api/live/probe', () => {
         });
       })
     );
-    const res = await POST(makeRequest(['https://tv.test/channel/expired?token=x'], true));
+    const res = await POST(
+      makeRequest(['https://tv.test/channel/expired?token=x'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('错误占位');
   });
 
   it('重定向到仍在 /status/ 下的正常 m3u8 时不误判为错误占位', async () => {
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -162,24 +204,34 @@ describe('POST /api/live/probe', () => {
         if (url.includes('/status/live.m3u8')) {
           return jsonRes(MEDIA, 'application/vnd.apple.mpegurl');
         }
-        return new Response('x', { status: 206, headers: { 'content-type': 'video/mp2t' } });
+        return new Response('x', {
+          status: 206,
+          headers: { 'content-type': 'video/mp2t' },
+        });
       })
     );
-    const res = await POST(makeRequest(['https://cdn.ok.test/entry?token=x'], true));
+    const res = await POST(
+      makeRequest(['https://cdn.ok.test/entry?token=x'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
   });
 
   it('直链 MP4 只标记为 head（可达但未验证可播性）', async () => {
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
-      vi.fn(async () => new Response('mp4-bytes', {
-        status: 200,
-        headers: { 'content-type': 'video/mp4' },
-      }))
+      vi.fn(
+        async () =>
+          new Response('mp4-bytes', {
+            status: 200,
+            headers: { 'content-type': 'video/mp4' },
+          })
+      )
     );
-    const res = await POST(makeRequest(['https://direct.test/live/stream?id=1'], true));
+    const res = await POST(
+      makeRequest(['https://direct.test/live/stream?id=1'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('head');
@@ -198,7 +250,7 @@ describe('POST /api/live/probe', () => {
       '',
     ].join('\n');
     const requested: string[] = [];
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -213,7 +265,9 @@ describe('POST /api/live/probe', () => {
       })
     );
 
-    const res = await POST(makeRequest(['https://newest.test/live/index.m3u8'], true));
+    const res = await POST(
+      makeRequest(['https://newest.test/live/index.m3u8'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
@@ -223,13 +277,16 @@ describe('POST /api/live/probe', () => {
 
   it('manifest 请求不携带 Range，分片请求才携带（避免被源截断成 2 字节误判）', async () => {
     const seen: { url: string; range?: string }[] = [];
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         const headers = (init?.headers ?? {}) as Record<string, string>;
         seen.push({ url, range: headers.Range });
-        if (url.includes('/live/master.m3u8') || url.includes('/live/media.m3u8')) {
+        if (
+          url.includes('/live/master.m3u8') ||
+          url.includes('/live/media.m3u8')
+        ) {
           // 模拟严格按 Range 截断的源：一旦带 Range 就只回 2 字节
           if (headers.Range) {
             return new Response('#E', {
@@ -249,12 +306,16 @@ describe('POST /api/live/probe', () => {
       })
     );
 
-    const res = await POST(makeRequest(['https://range.test/live/master.m3u8'], true));
+    const res = await POST(
+      makeRequest(['https://range.test/live/master.m3u8'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
 
-    const manifestCalls = seen.filter((s) => s.url.includes('/live/') && !s.url.includes('seg1.ts'));
+    const manifestCalls = seen.filter(
+      (s) => s.url.includes('/live/') && !s.url.includes('seg1.ts')
+    );
     expect(manifestCalls.length).toBeGreaterThan(0);
     expect(manifestCalls.every((c) => !c.range)).toBe(true);
 
@@ -262,13 +323,19 @@ describe('POST /api/live/probe', () => {
     expect(segmentCalls.length).toBeGreaterThan(0);
     // 可达性检查 bytes=0-1（收到响应头即 cancel）+ 吞吐采样 bytes=0-131071
     expect(segmentCalls.some((c) => c.range === 'bytes=0-1')).toBe(true);
-    expect(segmentCalls.every((c) => c.range === 'bytes=0-1' || c.range === 'bytes=0-131071')).toBe(true);
+    expect(
+      segmentCalls.every(
+        (c) => c.range === 'bytes=0-1' || c.range === 'bytes=0-131071'
+      )
+    ).toBe(true);
   });
 
   it('未开启 LIVE_ALLOW_PRIVATE 时拒绝内网地址', async () => {
     mockUpstream();
     delete process.env.LIVE_ALLOW_PRIVATE;
-    const res = await POST(makeRequest(['http://127.0.0.1:8080/live.m3u8'], true));
+    const res = await POST(
+      makeRequest(['http://127.0.0.1:8080/live.m3u8'], true)
+    );
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('允许范围');
@@ -276,12 +343,14 @@ describe('POST /api/live/probe', () => {
 
   it('开启 LIVE_ALLOW_PRIVATE 后自建内网源可正常探测（与直播代理口径一致）', async () => {
     process.env.LIVE_ALLOW_PRIVATE = '1';
-    vi.stubGlobal(
+    mockNetwork(
       'fetch',
       vi.fn(async () => jsonRes(MASTER, 'application/vnd.apple.mpegurl'))
     );
     try {
-      const res = await POST(makeRequest(['http://192.168.1.10:8080/iptv/master.m3u8'], true));
+      const res = await POST(
+        makeRequest(['http://192.168.1.10:8080/iptv/master.m3u8'], true)
+      );
       const [line] = await readNdjson(res);
       expect(line.ok).toBe(true);
     } finally {
@@ -289,3 +358,10 @@ describe('POST /api/live/probe', () => {
     }
   });
 });
+
+// 在实际服务端传输边界模拟上游，避免依赖可被 Next 重置的全局 fetch。
+function mockNetwork(_name: 'fetch', implementation: unknown) {
+  return vi
+    .mocked(undici.fetch)
+    .mockImplementation(implementation as typeof undici.fetch);
+}

@@ -1,4 +1,6 @@
 'use client';
+import { SectionNavigation } from '@/components/section-navigation';
+import { mediaLinks } from '@/lib/navigation';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -182,6 +184,10 @@ export default function LocalMediaPage() {
             </div>
           </div>
           <DesktopMediaLibrary onLoad={loadDesktopFiles} />
+
+          <div className="mt-4">
+            <SectionNavigation label="媒体库分类" links={mediaLinks} />
+          </div>
         </header>
 
         <div className="shell flex-1 min-h-0 pb-5 w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 overflow-hidden">

@@ -82,7 +82,16 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     setProxy(loadDownloadSettings().proxy);
     if (!('__TAURI_INTERNALS__' in window)) return;
     setDesktop(true);
-    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<string | null>('desktop_download_directory')).then(setDownloadDirectory).catch(() => toast('无法读取默认下载目录', 'error'));
+    let disposed = false;
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke<string | null>('desktop_download_directory'))
+      .then((directory) => { if (!disposed) setDownloadDirectory(directory); })
+      .catch((error: unknown) => {
+        if (disposed) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        toast(`无法读取默认下载目录：${detail}`, 'error');
+      });
+    return () => { disposed = true; };
   }, [toast]);
   const chooseDirectory = async (reset: boolean) => {
     try {

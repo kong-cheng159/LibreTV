@@ -1,6 +1,11 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
-import { allowLivePrivate, checkLiveUrlAllowed, checkUpstreamAllowed, runWithSSRFProtection } from './ssrf';
+import {
+  allowLivePrivate,
+  checkLiveUrlAllowed,
+  checkUpstreamAllowed,
+  fetchWithSSRFProtection,
+} from './ssrf';
 
 export interface FetchOptions extends RequestInit {
   timeoutMs?: number;
@@ -51,9 +56,14 @@ export interface SafeRedirectOptions {
 function isAbortOrTimeout(value: unknown): boolean {
   if (!(value instanceof Error)) return false;
   const code = (value as { code?: string }).code;
-  return value.name === 'TimeoutError' || value.name === 'AbortError'
-    || code === 'ABORT_ERR' || code === 'UND_ERR_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT'
-    || code === 'UND_ERR_BODY_TIMEOUT';
+  return (
+    value.name === 'TimeoutError' ||
+    value.name === 'AbortError' ||
+    code === 'ABORT_ERR' ||
+    code === 'UND_ERR_TIMEOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT'
+  );
 }
 
 /**
@@ -77,7 +87,11 @@ function normalizeSSRFError(err: unknown): never {
     throw new Error(`连接目标被拒绝: ${message || '目标地址被拒绝'}`);
   }
 
-  if (cause instanceof Error && !isAbortOrTimeout(cause) && !isAbortOrTimeout(err)) {
+  if (
+    cause instanceof Error &&
+    !isAbortOrTimeout(cause) &&
+    !isAbortOrTimeout(err)
+  ) {
     const code = (cause as { code?: string }).code;
     const detail = [code, cause.message].filter(Boolean).join(' ');
     if (detail) {
@@ -110,46 +124,67 @@ export async function fetchWithSafeRedirects(
   // 取交集而非直接用开关：点播路径（allowPrivate=false）不受该开关影响，仍与
   // 修复前一样严格，开关只作用于本来就声明走直播口径的调用方。
   const connectAllowPrivate = allowPrivate && allowLivePrivate();
-  return runWithSSRFProtection({ allowPrivate: connectAllowPrivate }, async () => {
-    let current = url;
-    // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
-    const controller = new AbortController();
-    if (init.signal) {
-      if (init.signal.aborted) controller.abort(init.signal.reason);
-      else init.signal.addEventListener('abort', () => controller.abort(init.signal?.reason), { once: true });
+  let current = url;
+  // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
+  const controller = new AbortController();
+  if (init.signal) {
+    if (init.signal.aborted) controller.abort(init.signal.reason);
+    else
+      init.signal.addEventListener(
+        'abort',
+        () => controller.abort(init.signal?.reason),
+        { once: true }
+      );
+  }
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const verdict = allowPrivate
+      ? await checkLiveUrlAllowed(current)
+      : await checkUpstreamAllowed(current);
+    if (!verdict.ok) {
+      throw new Error(`跳转目标被拒绝: ${verdict.reason}`);
     }
-    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      const verdict = allowPrivate
-        ? await checkLiveUrlAllowed(current)
-        : await checkUpstreamAllowed(current);
-      if (!verdict.ok) {
-        throw new Error(`跳转目标被拒绝: ${verdict.reason}`);
-      }
-      const timer = headerTimeoutMs ? setTimeout(() => controller.abort(), headerTimeoutMs) : null;
-      let res: Response;
-      try {
-        res = await fetch(current, { ...init, signal: controller.signal, redirect: 'manual' });
-      } catch (err: unknown) {
-        normalizeSSRFError(err);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-      if (!REDIRECT_STATUSES.has(res.status)) return { res, finalUrl: current };
-      const location = res.headers.get('location');
-      if (!location) return { res, finalUrl: current };
-      current = new URL(location, current).href;
+    const timer = headerTimeoutMs
+      ? setTimeout(() => controller.abort(), headerTimeoutMs)
+      : null;
+    let res: Response;
+    try {
+      res = await fetchWithSSRFProtection(
+        current,
+        { ...init, signal: controller.signal, redirect: 'manual' },
+        { allowPrivate: connectAllowPrivate }
+      );
+    } catch (err: unknown) {
+      normalizeSSRFError(err);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    throw new Error('重定向次数过多');
-  });
+    if (!REDIRECT_STATUSES.has(res.status)) return { res, finalUrl: current };
+    const location = res.headers.get('location');
+    if (!location) return { res, finalUrl: current };
+    current = new URL(location, current).href;
+  }
+  throw new Error('重定向次数过多');
 }
 
-export async function fetchUpstream(url: string, options: FetchOptions = {}): Promise<Response> {
+export async function fetchUpstream(
+  url: string,
+  options: FetchOptions = {}
+): Promise<Response> {
   return (await fetchUpstreamWithMeta(url, options)).res;
 }
 
 /** 同 fetchUpstream，额外返回重定向后的最终 URL */
-export async function fetchUpstreamWithMeta(url: string, options: FetchOptions = {}): Promise<FetchResult> {
-  const { timeoutMs = 8000, retries = 0, safeRedirects = true, allowPrivate = false, ...init } = options;
+export async function fetchUpstreamWithMeta(
+  url: string,
+  options: FetchOptions = {}
+): Promise<FetchResult> {
+  const {
+    timeoutMs = 8000,
+    retries = 0,
+    safeRedirects = true,
+    allowPrivate = false,
+    ...init
+  } = options;
   // 与 fetchWithSafeRedirects 同一口径（#980）：连接层放行内网＝直播口径 + 部署开关
   const connectAllowPrivate = allowPrivate && allowLivePrivate();
   // 外部 signal（调用方的总死线中断）与单次超时合并：任一触发即中断请求
@@ -162,12 +197,14 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
     try {
       if (!safeRedirects) {
         try {
-          const res = await runWithSSRFProtection({ allowPrivate: connectAllowPrivate }, () =>
-            fetch(url, {
+          const res = await fetchWithSSRFProtection(
+            url,
+            {
               ...init,
               signal,
               redirect: init.redirect ?? 'follow',
-            })
+            },
+            { allowPrivate: connectAllowPrivate }
           );
           return { res, finalUrl: res.url || url };
         } catch (err: unknown) {
@@ -175,7 +212,11 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
         }
       }
       // 手动逐跳跟随，每一跳重新过 SSRF 校验
-      return await fetchWithSafeRedirects(url, { ...init, signal }, { allowPrivate });
+      return await fetchWithSafeRedirects(
+        url,
+        { ...init, signal },
+        { allowPrivate }
+      );
     } catch (err) {
       lastError = err;
     }
@@ -183,7 +224,10 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
   throw lastError instanceof Error ? lastError : new Error('上游请求失败');
 }
 
-export async function fetchUpstreamJson<T = unknown>(url: string, options: FetchOptions = {}): Promise<T> {
+export async function fetchUpstreamJson<T = unknown>(
+  url: string,
+  options: FetchOptions = {}
+): Promise<T> {
   const res = await fetchUpstream(url, options);
   if (!res.ok) throw new Error(`上游请求失败: ${res.status}`);
   const data = (await res.json()) as T;

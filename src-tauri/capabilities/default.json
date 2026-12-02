@@ -18,6 +18,7 @@
     "process:default",
     "allow-save-text-file",
     "allow-open-system-player",
+    "allow-desktop-external-player",
     "allow-desktop-download-write",
     {
       "identifier": "shell:allow-spawn",

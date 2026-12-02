@@ -614,6 +614,37 @@ body > * {
 @media(max-width:1023px) { .mobile-bottom-navigation { display:grid; } .app-shell-main { padding-bottom:calc(66px + env(safe-area-inset-bottom)); } html[data-layout=tv] .app-shell-main { padding-bottom:0; } }
 .tv-navigation { display:flex; flex-wrap:wrap; align-items:center; gap:32px; padding:20px 3vw; border-bottom:1px solid rgb(var(--c-line)); background:rgb(var(--c-surface)); flex-shrink:0; }
 .tv-brand { font-family:var(--font-display),sans-serif; font-size:28px; font-weight:700; color:rgb(var(--c-accent)); }
+.sidebar-sub-link { display:block; padding:8px 12px; border-radius:8px; font-size:12px; color:rgb(var(--c-muted)); }
+.sidebar-sub-link:hover { color:rgb(var(--c-content)); background:rgb(var(--c-hover)); }
+.sidebar-sub-link[aria-current=page] { color:rgb(var(--c-accent)); background:rgb(var(--c-accent)/.1); }
+/* Ant Design inline menu, themed to match the application sidebar. */
+#app-sidebar .ant-menu,
+#app-sidebar .ant-menu-sub,
+#app-sidebar .ant-menu-item,
+#app-sidebar .ant-menu-submenu-title { background: transparent !important; }
+#app-sidebar .ant-menu-item,
+#app-sidebar .ant-menu-submenu-title { color: rgb(var(--c-muted)); border-radius: 10px; margin-inline: 0; width: 100%; }
+#app-sidebar .sidebar-ant-menu > .ant-menu-item-group > .ant-menu-item-group-list > .ant-menu-submenu > .ant-menu-submenu-title { padding-left: 12px !important; }
+#app-sidebar .ant-menu-item:hover,
+#app-sidebar .ant-menu-submenu-title:hover { color: rgb(var(--c-content)) !important; background: rgba(255,255,255,.05) !important; }
+#app-sidebar .ant-menu-item-selected { color: rgb(var(--c-accent)) !important; background: rgb(var(--c-accent)/.1) !important; }
+#app-sidebar .ant-menu-item-selected::after { display: none; }
+#app-sidebar .ant-menu-item a { color: inherit; }
+#app-sidebar .ant-menu-item-group-title { color: rgb(var(--c-faint)); font-size: 12px; padding: 10px 12px 6px; }
+#app-sidebar .ant-menu-item .anticon,
+#app-sidebar .ant-menu-submenu-title .anticon { font-size: 18px; color: currentColor; }
+#app-sidebar .sidebar-ant-menu svg { width: 18px; height: 18px; flex: 0 0 18px; }
+/* Ant 弹窗适配 LibreTV 深色主题。 */
+.ant-modal .ant-modal-content { background: rgb(var(--c-surface)) !important; color: rgb(var(--c-content)); border: 1px solid rgb(var(--c-line)); box-shadow: 0 24px 80px rgba(0,0,0,.45); }
+.ant-modal .ant-modal-header { background: transparent !important; }
+.ant-modal .ant-modal-title { color: rgb(var(--c-content)) !important; }
+.ant-modal .ant-modal-close { color: rgb(var(--c-muted)); }
+.ant-modal .ant-modal-close:hover { color: rgb(var(--c-content)); background: rgb(var(--c-hover)); }
+.ant-modal .ant-modal-footer { border-top-color: rgb(var(--c-line)); }
+.ant-modal-mask { background-color: rgba(0,0,0,.68) !important; }
+#app-sidebar .ant-menu-inline .ant-menu-item { padding-left: 12px !important; }
+#app-sidebar .ant-menu-sub .ant-menu-item { height: auto; line-height: 1.4; padding-block: 8px; padding-left: 44px !important; font-size: 12px; }
+#app-sidebar .ant-menu-submenu-arrow { color: currentColor; }
 .tv-navigation nav { display:flex; flex:1; gap:10px; flex-wrap:wrap; }
 .tv-navigation nav a, .tv-navigation button { min-height:52px; padding:12px 18px; border-radius:10px; font-size:18px; white-space:nowrap; }
 .tv-navigation a[aria-current=page] { color:rgb(var(--c-accent)); background:rgb(var(--c-accent)/.12); }

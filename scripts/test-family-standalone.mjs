@@ -27,6 +27,7 @@ const mainPort = await freePort(); let familyPort = await freePort(); while (fam
 const main = `http://127.0.0.1:${mainPort}`; const family = `http://127.0.0.1:${familyPort}`;
 let child; let logs = ''; const sockets = [];
 let mediaServer;
+let proxyServer;
 async function start() {
   child = spawn(executable, [path.join(standalone, 'server.js')], { cwd: standalone, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production', HOSTNAME: '127.0.0.1', PORT: String(mainPort), PASSWORD: 'family-qa-only', PROXY_SECRET: 'family-qa-only-secret', FAMILY_PORT: String(familyPort), FAMILY_PUBLIC_URL: '', FAMILY_DB_PATH: path.join(fixture, 'family.sqlite') } });
   logs = ''; child.stdout.on('data', (data) => { logs = (logs + data).slice(-10000); }); child.stderr.on('data', (data) => { logs = (logs + data).slice(-10000); });
@@ -60,6 +61,22 @@ function message(ws, predicate) {
 try {
   await start();
   const login = await request(main, '/api/auth', { password: 'family-qa-only' }); assert.equal(login.status, 200); const admin = login.cookie;
+  const tunnels = [];
+  proxyServer = http.createServer();
+  proxyServer.on('connect', (req, socket) => {
+    tunnels.push(req.url);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', () => {
+      const body = JSON.stringify({ code: 1, list: [] });
+      socket.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+    });
+  });
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+  const savedProxy = await fetch(main + '/api/outbound-proxy', { method: 'PUT', headers: { Cookie: admin, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, url: `http://127.0.0.1:${proxyServer.address().port}` }) });
+  assert.equal(savedProxy.status, 200);
+  const sourceProbe = await request(main, '/api/source/test', { url: 'http://source.invalid/api.php/provide/vod' }, admin);
+  assert.equal(sourceProbe.data.ok, true, sourceProbe.data.error); assert.deepEqual(tunnels, ['source.invalid:80']);
+  await fetch(main + '/api/outbound-proxy', { method: 'PUT', headers: { Cookie: admin, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
   const enabled = await request(main, '/api/family/admin', { action: 'enable' }, admin); assert.equal(enabled.status, 200, enabled.data.error);
   const host = await request(main, '/api/family/device', { name: 'QA desktop' }, admin); assert.equal(host.status, 200);
   const pin = await request(main, '/api/family/admin', { action: 'pin' }, admin);
@@ -90,11 +107,12 @@ try {
   controller.send(JSON.stringify({ type: 'command', id: 'qa-command', target: host.data.device.id, command: { type: 'pause' } }));
   const command = await received; assert.deepEqual(command.command, { type: 'pause' });
   const ack = message(controller, (data) => data.type === 'ack'); player.send(JSON.stringify({ type: 'ack', id: command.id, ok: true })); assert.equal((await ack).ok, true);
-  for (const route of ['/family', '/remote', '/tv', '/more', '/libraries', '/libraries/watch', '/browse']) {
+  for (const route of ['/family', '/remote', '/tv', '/more', '/libraries', '/libraries/watch', '/browse', '/my', '/sources', '/sources/vod', '/sources/live', '/sources/subscriptions', '/settings', '/settings/playback', '/settings/display', '/settings/network', '/settings/home', '/settings/storage', '/settings/privacy', '/settings/update', '/local', '/history', '/downloads', '/family?tab=pairing', '/family?tab=sync']) {
     const page = await fetch(main + route); assert.equal(page.status, 200); const html = await page.text();
     const chunks = [...html.matchAll(/src="([^"]+_next[^"]+)"/g)].map((match) => match[1].replaceAll('&amp;', '&'));
     assert.ok(chunks.length); for (const chunk of chunks) assert.equal((await fetch(new URL(chunk, main))).status, 200);
   }
+  for (const route of ['/sources/unknown-section', '/settings/unknown-section']) assert.equal((await fetch(main + route)).status, 404);
   await stop(); await start();
   // 不访问主管理页，验证进程重启时 instrumentation 自动恢复家庭监听。
   const restored = await request(family, '/api/family/status', undefined, phone.cookie); assert.equal(restored.status, 200);
@@ -109,6 +127,7 @@ try {
 } finally {
   await stop();
   if (mediaServer) await new Promise((resolve) => mediaServer.close(resolve));
+  if (proxyServer) await new Promise((resolve) => proxyServer.close(resolve));
   assert.ok(path.resolve(fixture).startsWith(path.resolve(familyRoot) + path.sep));
   rmSync(fixture, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

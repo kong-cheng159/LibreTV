@@ -16,10 +16,12 @@ export interface OutboundProxyConfig {
 
 const DEFAULT_URL = 'http://127.0.0.1:7890';
 
-let current: OutboundProxyConfig = {
-  enabled: false,
-  url: DEFAULT_URL,
-};
+// Next 的不同路由 bundle 与开发热更新可能创建多个模块实例。
+// 配置必须与实际发出请求的模块共享，环境变量也只在进程首次使用时初始化。
+const STATE_KEY = Symbol.for('libretv.outbound-proxy.state');
+const globals = globalThis as unknown as Record<symbol, { current: OutboundProxyConfig }>;
+const firstLoad = !globals[STATE_KEY];
+const state = globals[STATE_KEY] ??= { current: { enabled: false, url: DEFAULT_URL } };
 
 function hostIsLoopback(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
@@ -68,11 +70,11 @@ export function validateOutboundProxyUrl(raw: string): { ok: true; url: string }
 }
 
 export function getOutboundProxyConfig(): OutboundProxyConfig {
-  return { ...current };
+  return { ...state.current };
 }
 
 export function setOutboundProxyConfig(next: Partial<OutboundProxyConfig>): OutboundProxyConfig {
-  let url = current.url;
+  let url = state.current.url;
   if (typeof next.url === 'string') {
     const v = validateOutboundProxyUrl(next.url || DEFAULT_URL);
     if (v.ok) {
@@ -86,11 +88,11 @@ export function setOutboundProxyConfig(next: Partial<OutboundProxyConfig>): Outb
   if (next.enabled === true) {
     const v = validateOutboundProxyUrl(url);
     if (!v.ok) throw new Error(v.reason);
-    current = { enabled: true, url: v.url };
+    state.current = { enabled: true, url: v.url };
   } else if (next.enabled === false) {
-    current = { enabled: false, url };
+    state.current = { enabled: false, url };
   } else if (typeof next.url === 'string') {
-    current = { ...current, url };
+    state.current = { ...state.current, url };
   }
   return getOutboundProxyConfig();
 }
@@ -107,18 +109,18 @@ export function bootstrapOutboundProxyFromEnv(): void {
   if (!raw.trim()) return;
   const v = validateOutboundProxyUrl(raw);
   if (!v.ok) return;
-  current = { enabled: true, url: v.url };
+  state.current = { enabled: true, url: v.url };
 }
 
-bootstrapOutboundProxyFromEnv();
+if (firstLoad) bootstrapOutboundProxyFromEnv();
 
 /**
  * 若已启用出站代理，返回 ProxyAgent；否则 null（调用方继续用 SSRF Agent）。
  * 每次请求新建，用完 close，避免跨请求串状态。
  */
 export function createOutboundProxyAgent(): ProxyAgent | null {
-  if (!current.enabled) return null;
-  const v = validateOutboundProxyUrl(current.url);
+  if (!state.current.enabled) return null;
+  const v = validateOutboundProxyUrl(state.current.url);
   if (!v.ok) return null;
   return new ProxyAgent(v.url);
 }

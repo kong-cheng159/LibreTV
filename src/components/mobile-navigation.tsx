@@ -20,7 +20,21 @@ export function MobileNavigation() {
         const active =
           href === '/'
             ? pathname === '/'
-            : pathname === href || pathname.startsWith(href + '/');
+            : pathname === href ||
+              pathname.startsWith(href + '/') ||
+              (href === '/libraries' && pathname === '/local') ||
+              (href === '/more' &&
+                [
+                  '/my',
+                  '/history',
+                  '/downloads',
+                  '/sources',
+                  '/settings',
+                  '/family',
+                  '/about',
+                ].some(
+                  (root) => pathname === root || pathname.startsWith(root + '/')
+                ));
         return (
           <Link
             key={href}
