@@ -11,6 +11,7 @@ export const settingSections = [
   { id: 'storage', label: '存储', href: '/settings/storage' },
   { id: 'privacy', label: '隐私与备份', href: '/settings/privacy' },
   { id: 'update', label: '更新与关于', href: '/settings/update' },
+  { id: 'github-sync', label: 'GitHub 同步', href: '/settings/github-sync' },
 ] as const;
 export type SourceSection = (typeof sourceSections)[number]['id'];
 export type SettingSection = (typeof settingSections)[number]['id'];

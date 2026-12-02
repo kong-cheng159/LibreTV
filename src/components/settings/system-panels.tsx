@@ -13,7 +13,9 @@ import {
   VideoCachePanel,
 } from './preference-panels';
 import type { SettingSection } from '@/lib/navigation';
+import { GithubSyncPanel } from './github-sync-panel';
 export function SystemPanel({ section }: { section: SettingSection }) {
+  if (section === 'github-sync') return <GithubSyncPanel />;
   if (section === 'playback') return <PlaybackPanel />;
   if (section === 'display')
     return (

@@ -1,6 +1,5 @@
 'use client';
 
-import { api } from '@/lib/client-api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { parseSubscriptionUrls } from '@/lib/source-list';
 import {
@@ -26,7 +25,7 @@ import {
   hostnameOf,
   validateSourceUrl,
 } from '@/lib/utils';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../confirm-dialog';
 import { Dropdown, type DropdownOption } from '../dropdown';
 import { Icon } from '../icon';
@@ -55,6 +54,12 @@ export function SourceSubscriptions() {
   const store = useAppStore();
   const { toast } = useToast();
   const [subUrl, setSubUrl] = useState('');
+  const [githubToken, setGithubToken] = useState('');
+  const [githubRawUrl, setGithubRawUrl] = useState('');
+  useEffect(() => {
+    setGithubToken(localStorage.getItem('libretv-github-source-token') || '');
+    setGithubRawUrl(localStorage.getItem('libretv-github-source-url') || '');
+  }, []);
   // 每个订阅独立的同步状态，允许多个订阅并行同步（此前单值状态会串台）
   const [syncing, setSyncing] = useState<Set<string>>(new Set());
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -270,20 +275,34 @@ export function SourceSubscriptions() {
       return;
     }
 
+    if (!githubRawUrl.trim()) {
+      toast('请先填写 GitHub Raw 订阅地址', 'info');
+      return;
+    }
+    if (!githubToken.trim()) {
+      setSubUrl(githubRawUrl);
+      toast('未填写 GitHub Token，已填入只读订阅地址', 'info');
+      return;
+    }
     setPublishing(true);
     try {
-      const result = await api.publishSourceList({
-        name: 'LibreTV-SourceList',
-        sources,
-        liveSources,
-      });
-      setPublished(result);
-      toast(
-        `已发布 ${result.sources} 个点播源、${result.liveSources} 个直播源到 ${result.provider}`,
-        'success'
-      );
+      const payload = { name: 'LibreTV-SourceList', version: 2, exportedAt: Date.now(), sources, liveSources };
+      const match = githubRawUrl.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
+      if (!match) throw new Error('订阅地址必须是 GitHub Raw URL');
+      const [, owner, repo, branch, filePath] = match;
+      const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
+      const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${githubToken.trim()}`, 'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28' };
+      const current = await fetch(apiUrl, { headers });
+      let sha: string | undefined;
+      if (current.ok) sha = (await current.json()).sha;
+      else if (current.status !== 404) throw new Error(`GitHub 读取失败（HTTP ${current.status}）`);
+      const response = await fetch(apiUrl, { method: 'PUT', headers, body: JSON.stringify({ message: `sync: subscriptions ${new Date().toISOString()}`, content: btoa(unescape(encodeURIComponent(JSON.stringify(payload, null, 2)))), ...(sha ? { sha } : {}), branch }) });
+      if (!response.ok) throw new Error(`GitHub 写入失败（HTTP ${response.status}）`);
+      setPublished({ url: githubRawUrl, provider: 'GitHub', sources: sources.length, liveSources: liveSources.length });
+      setSubUrl(githubRawUrl);
+      toast(`已同步 ${sources.length} 个点播源、${liveSources.length} 个直播源到 GitHub`, 'success');
     } catch (err) {
-      toast(err instanceof Error ? err.message : '发布失败', 'error');
+      toast(`GitHub 同步失败：${err instanceof Error ? err.message : '未知错误'}`, 'error');
     } finally {
       setPublishing(false);
     }
@@ -382,6 +401,7 @@ export function SourceSubscriptions() {
                 }}
               />
               <button
+                type="button"
                 className="btn-ghost btn-sm"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={importingFile || syncing.size > 0}
@@ -390,6 +410,7 @@ export function SourceSubscriptions() {
                 {importingFile ? '导入中…' : '导入 JSON'}
               </button>
               <button
+                type="button"
                 className="btn-ghost btn-sm"
                 onClick={exportSources}
                 disabled={
@@ -401,14 +422,6 @@ export function SourceSubscriptions() {
                 }
               >
                 导出数据源
-              </button>
-              <button
-                className="btn-ghost btn-sm"
-                onClick={() => void publish()}
-                disabled={publishing}
-                title="把当前已勾选启用的源上传到公开粘贴板，生成可直接订阅的链接"
-              >
-                {publishing ? '发布中…' : '发布为链接'}
               </button>
             </div>
           }

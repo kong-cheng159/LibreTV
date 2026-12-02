@@ -167,7 +167,7 @@ export function VodSourcesPanel() {
           </div>
         )}
 
-        <Modal open={editing === '__new__'} title="添加点播源" footer={null} onCancel={() => setEditing(null)} destroyOnClose>
+        <Modal open={editing === '__new__'} title="添加点播源" footer={null} onCancel={() => setEditing(null)} destroyOnHidden>
           <SourceForm modal visible onCancel={() => setEditing(null)} onSubmit={(data) => { store.addCustomApi(data); setEditing(null); }} />
         </Modal>
 
@@ -464,7 +464,7 @@ function VodSourceRow({
           ))}
       </div>
     </li>
-    <Modal open={editing} title={`编辑源：${api.name}`} footer={null} onCancel={onCancelEdit} destroyOnClose>
+    <Modal open={editing} title={`编辑源：${api.name}`} footer={null} onCancel={onCancelEdit} destroyOnHidden>
       <SourceForm modal visible initial={api} onCancel={onCancelEdit} onSubmit={onUpdate} />
     </Modal>
     </>
