@@ -18,7 +18,12 @@ const VERSION_FILES = [
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const executable = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
-    const child = spawn(executable, args, {
+    const quote = (value) => `"${String(value).replaceAll('"', '\\"')}"`;
+    const spawnCommand = process.platform === 'win32' ? 'cmd.exe' : executable;
+    const spawnArgs = process.platform === 'win32'
+      ? ['/d', '/s', '/c', [executable, ...args].map(quote).join(' ')]
+      : args;
+    const child = spawn(spawnCommand, spawnArgs, {
       cwd: ROOT,
       stdio: options.capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
       shell: false,
@@ -96,7 +101,14 @@ await run('npm', ['run', 'typecheck']);
 await run('npm', ['test']);
 
 // 只改文件，不让 npm 自己提交或打 tag；桌面端版本随后由共享脚本统一同步。
-await run('npm', ['version', requested, '--no-git-tag-version']);
+const currentPackage = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
+if (currentPackage.version !== requested && !['patch', 'minor', 'major'].includes(requested)) {
+  await run('npm', ['version', requested, '--no-git-tag-version']);
+} else if (currentPackage.version !== requested) {
+  await run('npm', ['version', requested, '--no-git-tag-version']);
+} else {
+  console.log(`版本已是 ${requested}，跳过版本号更新`);
+}
 await syncDesktopVersion();
 
 const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
@@ -111,7 +123,7 @@ try {
 }
 
 await run('git', ['add', '--', ...VERSION_FILES]);
-await run('git', ['commit', '-m', `release: ${tag}`]);
+await run('git', ['commit', '--allow-empty', '-m', `release: ${tag}`]);
 await run('git', ['tag', '-a', tag, '-m', `LibreTV ${version}`]);
 
 console.log(`\n正在推送 ${branch} 和 ${tag}，GitHub Actions 将开始桌面热更新构建……`);
