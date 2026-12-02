@@ -17,10 +17,11 @@ const VERSION_FILES = [
 
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const executable = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
+    const child = spawn(executable, args, {
       cwd: ROOT,
       stdio: options.capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      shell: process.platform === 'win32',
+      shell: false,
       env: process.env,
     });
     let output = '';
