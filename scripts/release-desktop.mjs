@@ -18,7 +18,10 @@ const VERSION_FILES = [
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const executable = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
-    const quote = (value) => `"${String(value).replaceAll('"', '\\"')}"`;
+    const quote = (value) => {
+      const text = String(value);
+      return /[\s"]/.test(text) ? `"${text.replaceAll('"', '\\"')}"` : text;
+    };
     const spawnCommand = process.platform === 'win32' ? 'cmd.exe' : executable;
     const spawnArgs = process.platform === 'win32'
       ? ['/d', '/s', '/c', [executable, ...args].map(quote).join(' ')]
