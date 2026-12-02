@@ -19,7 +19,11 @@ const nextConfig: NextConfig = {
   // standalone 仅在 Docker 镜像（DOCKER_BUILD=1）或桌面安装包（DESKTOP_BUILD=1）时输出。
   // 本地 next start 不支持 standalone，故按环境切换。
   output:
-    process.env.DOCKER_BUILD === '1' || process.env.DESKTOP_BUILD === '1' ? 'standalone' : undefined,
+    process.env.MOBILE_BUILD === '1'
+      ? 'export'
+      : process.env.DOCKER_BUILD === '1' || process.env.DESKTOP_BUILD === '1'
+        ? 'standalone'
+        : undefined,
   reactStrictMode: true,
   serverExternalPackages: ['ws', 'qrcode'],
   env: { APP_VERSION: readAppVersion() },

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import readline from 'node:readline/promises';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION_FILES = [
@@ -36,6 +37,7 @@ function run(command, args, options = {}) {
 
 function usage() {
   console.log(`用法：
+  npm run release:desktop              （交互选择，直接回车默认 patch）
   npm run release:desktop -- patch
   npm run release:desktop -- minor
   npm run release:desktop -- major
@@ -45,10 +47,28 @@ function usage() {
 推送 v* tag 后，GitHub Actions 自动生成签名安装包和 latest.json。`);
 }
 
-const requested = process.argv[2];
-if (!requested || requested === '--help' || requested === '-h') {
+let requested = process.argv[2];
+if (requested === '--help' || requested === '-h') {
   usage();
-  process.exit(requested ? 0 : 1);
+  process.exit(0);
+}
+if (!requested) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  console.log('选择发布版本（直接回车默认小版本 patch）：');
+  console.log('  1) 小版本 patch（推荐）');
+  console.log('  2) 中版本 minor');
+  console.log('  3) 大版本 major');
+  console.log('  4) 自定义版本号');
+  const choice = (await rl.question('请选择 [1]: ')).trim() || '1';
+  if (choice === '1') requested = 'patch';
+  else if (choice === '2') requested = 'minor';
+  else if (choice === '3') requested = 'major';
+  else if (choice === '4') requested = (await rl.question('请输入版本号（如 2.26.0）：')).trim();
+  else {
+    rl.close();
+    throw new Error(`无效选项：${choice}`);
+  }
+  rl.close();
 }
 if (!/^(patch|minor|major|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.test(requested)) {
   throw new Error(`无效版本参数：${requested}`);

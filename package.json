@@ -14,6 +14,11 @@
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:prepare": "node scripts/prepare-sidecar.mjs",
     "desktop:build": "node scripts/desktop-build.mjs",
+    "mobile:android:check": "node scripts/check-android-env.mjs",
+    "mobile:android:init": "npm run mobile:android:check && tauri android init --config src-tauri/tauri.mobile.conf.json",
+    "mobile:android:dev": "npm run mobile:android:check && tauri android dev --config src-tauri/tauri.mobile.conf.json",
+    "mobile:android:apk": "npm run mobile:android:check && tauri android build --apk --config src-tauri/tauri.mobile.conf.json",
+    "mobile:android:aab": "npm run mobile:android:check && tauri android build --aab --config src-tauri/tauri.mobile.conf.json",
     "release:desktop": "node scripts/release-desktop.mjs",
     "test:family:standalone": "node scripts/test-family-standalone.mjs"
   },
