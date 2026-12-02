@@ -4,6 +4,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
+import { syncDesktopVersion } from './desktop-shared.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION_FILES = [
@@ -95,7 +96,7 @@ await run('npm', ['test']);
 
 // 只改文件，不让 npm 自己提交或打 tag；桌面端版本随后由共享脚本统一同步。
 await run('npm', ['version', requested, '--no-git-tag-version']);
-await run('node', ['-e', "import('./scripts/desktop-shared.mjs').then(m => m.syncDesktopVersion())"]);
+await syncDesktopVersion();
 
 const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
 const version = String(pkg.version);
