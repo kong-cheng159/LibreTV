@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建的版本 tag（例如 v2.25.5）'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -48,6 +53,9 @@ jobs:
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
             throw '缺少仓库 Secret：TAURI_SIGNING_PRIVATE_KEY'
           }
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            throw '缺少仓库 Secret：TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
+          }
 
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
@@ -55,6 +63,8 @@ jobs:
 
       - name: 构建签名安装包
         run: npm run desktop:build
+        env:
+          DESKTOP_BUILD: '1'
 
       - name: 生成 updater 清单
         run: node scripts/make-latest-json.mjs
@@ -79,12 +89,12 @@ jobs:
           if-no-files-found: error
 
       - name: 创建或更新 GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ github.ref_name }}'
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ inputs.tag }}') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
           if (-not (gh release view $tag 2>$null)) {
             gh release create $tag --title $tag --generate-notes
           }
