@@ -53,9 +53,7 @@ jobs:
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
             throw '缺少仓库 Secret：TAURI_SIGNING_PRIVATE_KEY'
           }
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
-            throw '缺少仓库 Secret：TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
-          }
+          # 现有发布私钥可以不设置密码；若私钥带密码，再额外配置对应 Secret。
 
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
