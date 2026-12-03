@@ -32,7 +32,6 @@ import {
   findActiveSegment,
   findCrossedEnding,
   resolveSegments,
-  SEGMENT_COLORS,
   SEGMENT_LABELS,
   type ResolvedSegment,
   type SkipMark,
@@ -608,6 +607,8 @@ export function PlayerShell({
     const progress = art?.template.$progress;
     if (!progress) return;
     progress.querySelectorAll('[data-skip-segment]').forEach((el: Element) => el.remove());
+    // 跳过标记仅用于自动跳过逻辑，不在进度条上显示视觉色带。
+    return;
     const duration = art.duration;
     if (!Number.isFinite(duration) || duration <= 0) return;
     const segments = resolveSegments(propsRef.current.skipMark, duration);
@@ -617,7 +618,8 @@ export function PlayerShell({
       el.title = `跳过${SEGMENT_LABELS[seg.type]}`;
       const left = (seg.start / duration) * 100;
       const width = Math.max(0.4, ((seg.end - seg.start) / duration) * 100);
-      el.style.cssText = `position:absolute;left:${left}%;width:${width}%;top:0;bottom:0;background:${SEGMENT_COLORS[seg.type]};pointer-events:none;`;
+      // 使用中性半透明标记，避免蓝/黄/橙色片段条破坏画面观感；详情仍可通过悬停标题识别。
+      el.style.cssText = `position:absolute;left:${left}%;width:${width}%;top:0;bottom:0;background:rgba(255,255,255,.28);pointer-events:none;`;
       progress.appendChild(el);
     }
   };

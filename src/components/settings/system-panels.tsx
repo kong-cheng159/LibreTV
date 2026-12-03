@@ -14,6 +14,10 @@ import {
 } from './preference-panels';
 import type { SettingSection } from '@/lib/navigation';
 import { GithubSyncPanel } from './github-sync-panel';
+import { InputNumber } from 'antd';
+import { useState } from 'react';
+
+const DOWNLOAD_CONCURRENCY_KEY = 'libretv-download-concurrency';
 export function SystemPanel({ section }: { section: SettingSection }) {
   if (section === 'github-sync') return <GithubSyncPanel />;
   if (section === 'playback') return <PlaybackPanel />;
@@ -51,6 +55,7 @@ export function SystemPanel({ section }: { section: SettingSection }) {
           播放缓存用于重复观看；下载文件和默认保存目录在下载中心管理。
         </p>
         <VideoCachePanel />
+        <DownloadConcurrencySetting />
         <Link href="/downloads" className="btn-ghost">
           打开下载中心
         </Link>
@@ -68,6 +73,14 @@ export function SystemPanel({ section }: { section: SettingSection }) {
       </Link>
     </div>
   );
+}
+
+function DownloadConcurrencySetting() {
+  const [value, setValue] = useState(() => {
+    const saved = Number(localStorage.getItem(DOWNLOAD_CONCURRENCY_KEY));
+    return Number.isFinite(saved) && saved >= 1 && saved <= 10 ? Math.floor(saved) : 3;
+  });
+  return <section className="card p-4 flex items-center justify-between gap-4"><div><h3 className="text-sm text-content">最大同时下载数</h3><p className="mt-1 text-xs text-faint">控制后台并行下载任务数量，其他任务会排队等待。</p></div><InputNumber min={1} max={10} value={value} onChange={(next) => { const normalized = Math.max(1, Math.min(10, Number(next) || 1)); setValue(normalized); localStorage.setItem(DOWNLOAD_CONCURRENCY_KEY, String(normalized)); }} /></section>;
 }
 function ThemeSettings() {
   const { theme, setTheme } = useTheme();

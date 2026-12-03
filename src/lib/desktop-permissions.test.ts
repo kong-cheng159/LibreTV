@@ -16,7 +16,7 @@ it('authorizes the native download commands for the actual remote desktop pages'
     for (const command of commands.matchAll(/"([^"]+)"/g)) allowed.add(command[1]);
   }
   const registered = readFileSync(path.join(root, 'src/lib.rs'), 'utf8');
-  const downloadCommands = ['desktop_download_directory', 'desktop_download_choose_directory', 'desktop_download_default', 'desktop_download_check_space', 'desktop_download_pick', 'desktop_download_open', 'desktop_download_write', 'desktop_download_close', 'desktop_download_abort', 'open_download_output'];
+const downloadCommands = ['desktop_download_directory', 'desktop_download_choose_directory', 'desktop_download_default', 'desktop_download_check_space', 'desktop_download_pick', 'desktop_download_open', 'desktop_download_write', 'desktop_download_close', 'desktop_download_abort', 'open_download_output', 'delete_download_output'];
   for (const command of downloadCommands) {
     expect(registered, `${command} must be registered`).toContain(command);
     expect(allowed.has(command), `${command} must be allowed from the desktop page`).toBe(true);

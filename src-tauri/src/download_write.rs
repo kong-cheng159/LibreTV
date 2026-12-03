@@ -40,16 +40,20 @@ pub fn desktop_download_default(app: AppHandle, state: State<'_, DownloadWriteSt
     let directory = PathBuf::from(directory);
     if !directory.is_dir() { return Err("默认下载目录不存在，请重新选择目录".into()); }
     check_space(&directory, 0)?;
-    let name: String = default_name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-    let name = name.trim_end_matches(['.', ' ']);
-    let file_name = std::path::Path::new(name);
+    let mut parts = std::path::Path::new(&default_name).components().filter_map(|part| part.as_os_str().to_str()).collect::<Vec<_>>();
+    let name = parts.pop().unwrap_or("video");
+    let folder = parts.join("_");
+    let sanitize = |value: &str| value.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect::<String>().trim_end_matches(['.', ' ']).to_string();
+    let name = sanitize(name);
+    let file_name = std::path::Path::new(&name);
     let extension = file_name.extension().and_then(|v| v.to_str()).unwrap_or("").to_lowercase();
     if !matches!(extension.as_str(), "mp4" | "ts") { return Err("默认目录仅支持 MP4/TS 视频".into()); }
     let stem: String = file_name.file_stem().and_then(|v| v.to_str()).unwrap_or("video").chars().take(100).collect();
     for suffix in 0..10000 {
         // 前缀也避免 Windows 保留设备名（CON、NUL 等）。
         let candidate = if suffix == 0 { format!("LibreTV-{stem}.{extension}") } else { format!("LibreTV-{stem} ({suffix}).{extension}") };
-        let path = directory.join(candidate);
+        let target_directory = if folder.is_empty() { directory.clone() } else { let path = directory.join(sanitize(&folder)); std::fs::create_dir_all(&path).map_err(|err| format!("无法创建剧集目录：{err}"))?; path };
+        let path = target_directory.join(candidate);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => {
                 let mut lock = state.files.lock().map_err(|_| "下载写盘状态锁损坏")?;
@@ -160,8 +164,16 @@ fn directory_config(app: &AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn desktop_download_directory(app: AppHandle) -> Result<Option<String>, String> {
     let config = directory_config(&app)?;
-    if !config.exists() { return Ok(None); }
-    serde_json::from_slice(&std::fs::read(config).map_err(|err| err.to_string())?).map_err(|err| err.to_string())
+    if config.exists() {
+        return serde_json::from_slice(&std::fs::read(config).map_err(|err| err.to_string())?).map_err(|err| err.to_string());
+    }
+    // 首次使用直接采用系统“下载”目录下的 LibreTV 子目录，不弹出另存为窗口。
+    let directory = app.path().download_dir().map_err(|err| err.to_string())?.join("LibreTV");
+    std::fs::create_dir_all(&directory).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(config.parent().ok_or("配置目录无效")?).map_err(|err| err.to_string())?;
+    let value = directory.display().to_string();
+    std::fs::write(config, serde_json::to_vec(&value).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
+    Ok(Some(value))
 }
 
 #[tauri::command]
@@ -212,6 +224,12 @@ pub fn desktop_download_check_space(state: State<'_, DownloadWriteState>, id: u3
     let lock = state.files.lock().map_err(|_| "下载写盘状态锁损坏")?;
     let entry = lock.get(&id).ok_or("下载句柄已失效")?;
     check_space(entry.path.parent().ok_or("下载路径没有父目录")?, bytes)
+}
+
+#[tauri::command]
+pub fn desktop_download_check_directory_space(app: AppHandle, bytes: u64) -> Result<(), String> {
+    let Some(directory) = desktop_download_directory(app)? else { return Err("默认下载目录尚未设置".into()); };
+    check_space(&PathBuf::from(directory), bytes)
 }
 
 /// 刷盘并关闭句柄；返回最终路径。

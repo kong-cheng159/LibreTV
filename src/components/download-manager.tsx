@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { InputNumber } from 'antd';
 import { useRouter } from 'next/navigation';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
@@ -17,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { groupDownloadTasks } from '@/lib/download-groups';
 
 const MAX_CONCURRENT_DOWNLOADS = 3;
+const DOWNLOAD_CONCURRENCY_KEY = 'libretv-download-concurrency';
 const PROGRESS_PERSIST_INTERVAL_MS = 1000;
 const ADD_TASK_EVENT = 'libretv:add-download';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
@@ -62,8 +64,11 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const [downloadDirectory, setDownloadDirectory] = useState<string | null>(null);
+  const downloadDirectoryRef = useRef<string | null>(null);
   const [desktop, setDesktop] = useState(false);
+  const [maxConcurrentDownloads, setMaxConcurrentDownloads] = useState(MAX_CONCURRENT_DOWNLOADS);
   const [storageInfo, setStorageInfo] = useState<MobileStorageInfo>();
+  const [overallSpeedLive, setOverallSpeedLive] = useState(0);
   const [tab, setTab] = useState<'active' | 'completed'>('active');
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -71,7 +76,28 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   const [settingsOpen, setSettingsOpen] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
   const saveTargets = useRef(new Map<string, SaveTarget>());
+  const targetPromises = useRef(new Map<string, Promise<SaveTarget>>());
   const savedTargets = useRef(new Map<string, SaveTarget>());
+  const taskSizeEstimates = useRef(new Map<string, number>());
+  const speedSamples = useRef(new Map<string, number>());
+  const overallSpeedSample = useRef({ bytes: 0, at: 0, value: 0 });
+
+  const createTargetOnce = useCallback(async (id: string, filename: string, totalBytes?: number) => {
+    const existing = saveTargets.current.get(id);
+    if (existing) return existing;
+    const pending = targetPromises.current.get(id);
+    if (pending) return pending;
+    const promise = pickSaveTarget(filename, totalBytes, true).then((target) => {
+      saveTargets.current.set(id, target);
+      targetPromises.current.delete(id);
+      return target;
+    }).catch((error) => {
+      targetPromises.current.delete(id);
+      throw error;
+    });
+    targetPromises.current.set(id, promise);
+    return promise;
+  }, []);
 
   const refresh = useCallback(() => { void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks); }, []);
   const updateEntry = useCallback(async (id: string, patch: Partial<DownloadTaskEntry>) => {
@@ -79,13 +105,15 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     refresh();
   }, [refresh]);
   useEffect(() => {
+    const saved = Number(localStorage.getItem(DOWNLOAD_CONCURRENCY_KEY));
+    if (Number.isFinite(saved) && saved >= 1 && saved <= 10) setMaxConcurrentDownloads(Math.floor(saved));
     setProxy(loadDownloadSettings().proxy);
     if (!('__TAURI_INTERNALS__' in window)) return;
     setDesktop(true);
     let disposed = false;
     void import('@tauri-apps/api/core')
       .then(({ invoke }) => invoke<string | null>('desktop_download_directory'))
-      .then((directory) => { if (!disposed) setDownloadDirectory(directory); })
+      .then((directory) => { if (!disposed) { downloadDirectoryRef.current = directory; setDownloadDirectory(directory); } })
       .catch((error: unknown) => {
         if (disposed) return;
         const detail = error instanceof Error ? error.message : String(error);
@@ -96,11 +124,14 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   const chooseDirectory = async (reset: boolean) => {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      setDownloadDirectory(await invoke<string | null>('desktop_download_choose_directory', { reset }));
+      const directory = await invoke<string | null>('desktop_download_choose_directory', { reset });
+      downloadDirectoryRef.current = directory;
+      setDownloadDirectory(directory);
     } catch (error) { toast(String(error), 'error'); }
   };
 
   const scheduleNextRef = useRef<() => void>(() => {});
+  const schedulingRef = useRef(false);
   const startTask = useCallback(async (entry: DownloadTaskEntry) => {
     if (running.current.has(entry.id)) return;
     const abort = new AbortController();
@@ -115,6 +146,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     };
     const savedToDisk = target.kind === 'fs';
     let lastPersistAt = 0;
+    let lastUiUpdateAt = 0;
     let lastSampleAt = Date.now();
     let lastSampleBytes = entry.downloadedBytes ?? 0;
     let smoothedSpeed = entry.bytesPerSecond ?? 0;
@@ -144,7 +176,22 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
         estimatedSeconds: status === 'downloading' ? remaining : 0,
         ...(status === 'completed' ? { savedToDisk, completedAt: now, outputPath: target.kind === 'fs' ? target.filename : undefined } : null),
       };
-      setTasks((prev) => prev.map((task) => task.id === entry.id ? { ...task, ...patch } : task));
+      speedSamples.current.set(entry.id, progress.downloadedBytes);
+      const aggregateBytes = [...speedSamples.current.values()].reduce((sum, value) => sum + value, 0);
+      const previousSpeed = overallSpeedSample.current;
+      if (previousSpeed.at === 0) {
+        overallSpeedSample.current = { bytes: aggregateBytes, at: now, value: 0 };
+      } else if (now - previousSpeed.at >= 250) {
+        const instant = Math.max(0, aggregateBytes - previousSpeed.bytes) / ((now - previousSpeed.at) / 1000);
+        const value = previousSpeed.value > 0 ? previousSpeed.value * 0.7 + instant * 0.3 : instant;
+        overallSpeedSample.current = { bytes: aggregateBytes, at: now, value };
+        setOverallSpeedLive(value);
+      }
+      // 分片回调可能在同一帧内连续触发，限制列表重渲染频率，避免批量下载时递归更新深度过大。
+      if (progress.status !== 'downloading' || now - lastUiUpdateAt >= 100) {
+        lastUiUpdateAt = now;
+        setTasks((prev) => prev.map((task) => task.id === entry.id ? { ...task, ...patch } : task));
+      }
       if (progress.status === 'downloading' && now - lastPersistAt < PROGRESS_PERSIST_INTERVAL_MS) return;
       lastPersistAt = now;
       void db.downloads.update(entry.id, { ...patch, updatedAt: now });
@@ -168,18 +215,30 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
         await updateEntry(entry.id, { status: 'error', failedSegments: error instanceof DownloadSegmentsError ? error.failedSegments : undefined, errorMessage: error.message || String(error), bytesPerSecond: 0, estimatedSeconds: undefined, errorNum: (entry.errorNum ?? 0) + 1 });
         toast(`《${entry.title}》下载失败：${error.message}`, 'error');
       })
-      .finally(() => { running.current.delete(entry.id); scheduleNextRef.current(); });
+      .finally(() => { running.current.delete(entry.id); speedSamples.current.delete(entry.id); if (speedSamples.current.size === 0) setOverallSpeedLive(0); scheduleNextRef.current(); });
   }, [proxy, toast, updateEntry]);
 
   const scheduleNext = useCallback(() => {
+    if (schedulingRef.current) return;
+    schedulingRef.current = true;
     void (async () => {
-      const room = MAX_CONCURRENT_DOWNLOADS - running.current.size;
-      if (room <= 0) return;
-      const all = await db.downloads.orderBy('createdAt').toArray();
-      const waiting = all.filter((task) => task.status === 'waiting' && !running.current.has(task.id) && saveTargets.current.has(task.id));
-      for (const task of waiting.slice(0, room)) void startTask(task);
+      try {
+        const room = maxConcurrentDownloads - running.current.size;
+        if (room <= 0) return;
+        const all = await db.downloads.orderBy('createdAt').toArray();
+        const seen = new Set<string>();
+        const waiting = all.filter((task) => {
+          const key = `${task.format}:${task.url}`;
+          if (task.status !== 'waiting' || running.current.has(task.id) || !saveTargets.current.has(task.id) || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        for (const task of waiting.slice(0, room)) void startTask(task);
+      } finally {
+        schedulingRef.current = false;
+      }
     })();
-  }, [startTask]);
+  }, [startTask, maxConcurrentDownloads]);
   scheduleNextRef.current = scheduleNext;
 
   useEffect(() => {
@@ -189,8 +248,14 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
       if (!supportsChunkCache()) toast('当前环境无断点缓存，将顺序下载；刷新后需要重新下载', 'info');
       void (async () => {
         const format = detail.format ?? 'MP4';
+        const existingTasks = await db.downloads.toArray();
+        const duplicate = existingTasks.find((task) => task.url === detail.url && task.format === format && (task.status === 'waiting' || task.status === 'downloading' || task.status === 'paused'));
+        if (duplicate) {
+          toast(`《${detail.title}》已在下载队列中`, 'info');
+          return;
+        }
         const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        try { saveTargets.current.set(id, await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`, undefined, true)); }
+        try { await createTargetOnce(id, `${detail.videoTitle ? `${detail.videoTitle}\\` : ''}${detail.title}.${format.toLowerCase()}`); }
         catch (error) { toast(String(error), 'error'); return; }
         const entry: DownloadTaskEntry = {
           id, url: detail.url, title: detail.title, videoTitle: detail.videoTitle, cover: detail.cover,
@@ -205,7 +270,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     };
     window.addEventListener(ADD_TASK_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TASK_EVENT, onAdd);
-  }, [refresh, toast]);
+  }, [createTargetOnce, refresh, toast]);
 
   useEffect(() => {
     if (!panelVisible) return;
@@ -214,7 +279,7 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   }, [panelVisible, refresh, scheduleNext]);
 
   const chooseTarget = async (entry: DownloadTaskEntry): Promise<boolean> => {
-    try { saveTargets.current.set(entry.id, await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`, entry.totalBytes, true)); return true; }
+    try { await createTargetOnce(entry.id, `${entry.videoTitle ? `${entry.videoTitle}\\` : ''}${entry.title}.${entry.format.toLowerCase()}`, entry.totalBytes); return true; }
     catch (error) { toast(String(error), 'error'); return false; }
   };
   const onPauseResume = async (entry: DownloadTaskEntry) => {
@@ -235,14 +300,41 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
     if (!(await chooseTarget(entry))) return;
     savedTargets.current.delete(entry.id); await updateEntry(entry.id, { status: 'waiting', finished: 0, downloadedBytes: 0, totalBytes: undefined, bytesPerSecond: 0, estimatedSeconds: undefined, startedAt: undefined, completedAt: undefined, errorMessage: undefined, outputPath: undefined }); scheduleNext();
   };
+  const pauseGroup = async (entries: DownloadTaskEntry[]) => {
+    for (const entry of entries) {
+      if (entry.status === 'downloading') await onPauseResume(entry);
+    }
+    refresh();
+  };
+  const resumeGroup = async (entries: DownloadTaskEntry[]) => {
+    for (const entry of entries) {
+      if (entry.status === 'paused' || entry.status === 'waiting') await onPauseResume(entry);
+    }
+    refresh();
+  };
+  const retryGroup = async (entries: DownloadTaskEntry[]) => {
+    for (const entry of entries) {
+      if (entry.status === 'error') await onPauseResume(entry);
+    }
+    refresh();
+  };
   const removeTasks = useCallback(async (entries: DownloadTaskEntry[]) => {
     for (const entry of entries) {
+      if (entry.outputPath && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('delete_download_output', { path: entry.outputPath });
+        } catch (error) {
+          toast(error instanceof Error ? error.message : String(error), 'error');
+        }
+      }
       running.current.get(entry.id)?.abort.abort(); running.current.delete(entry.id); await saveTargets.current.get(entry.id)?.abort(); saveTargets.current.delete(entry.id);
+      targetPromises.current.delete(entry.id);
       const pending = savedTargets.current.get(entry.id); if (pending) releaseSavedBlob(pending); savedTargets.current.delete(entry.id);
       await clearDownloadChunks(entry.id); await db.downloads.delete(entry.id);
     }
     refresh(); scheduleNextRef.current();
-  }, [refresh]);
+  }, [refresh, toast]);
   const onDelete = async (entries: DownloadTaskEntry[]) => {
     const label = entries.length > 1 ? `${entries.length} 个任务` : `《${entries[0]?.title ?? ''}》`;
     if (!window.confirm(`确定删除${label}的下载记录？已保存到磁盘的文件不会被删除。`)) return;
@@ -259,22 +351,52 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
   const downloadingCount = tasks.filter((task) => task.status === 'downloading').length;
   const waitingCount = tasks.filter((task) => task.status === 'waiting').length;
   const pausedCount = tasks.filter((task) => task.status === 'paused').length;
-  useEffect(() => {
-    if (tab !== 'active') return;
-    setExpanded((current) => { const next = new Set(current); groups.forEach((group) => next.add(group.key)); return next; });
-  }, [groups, tab]);
-
+  const overallBytes = tasks.reduce((sum, task) => sum + (task.totalBytes ?? 0), 0);
+  const overallSpeed = overallSpeedLive;
+  const sizedTaskCount = tasks.filter((task) => (task.totalBytes ?? 0) > 0).length;
+  const averageTaskBytes = sizedTaskCount > 0 ? overallBytes / sizedTaskCount : 0;
+  // 排队任务通常尚未拿到分片大小，用已知剧集的平均大小估算，避免总体统计只显示正在下载的几集。
+  const estimatedOverallBytes = tasks.reduce((sum, task) => {
+    const known = task.totalBytes ?? taskSizeEstimates.current.get(task.id);
+    if (known != null) {
+      taskSizeEstimates.current.set(task.id, known);
+      return sum + known;
+    }
+    if (averageTaskBytes > 0) {
+      taskSizeEstimates.current.set(task.id, averageTaskBytes);
+      return sum + averageTaskBytes;
+    }
+    return sum;
+  }, 0);
+  const overallDownloaded = tasks.reduce((sum, task) => {
+    if (task.downloadedBytes != null) return sum + task.downloadedBytes;
+    if (task.status === 'completed') return sum + averageTaskBytes;
+    return sum;
+  }, 0);
+  const overallEta = overallSpeed > 0 ? Math.max(0, estimatedOverallBytes - overallDownloaded) / overallSpeed : undefined;
   const pauseAll = async () => {
-    for (const entry of tasks.filter((task) => task.status === 'downloading')) {
+    const entries = tasks.filter((task) => task.status === 'downloading' || task.status === 'waiting');
+    setTasks((current) => current.map((task) => entries.some((entry) => entry.id === task.id) ? { ...task, status: 'paused' } : task));
+    for (const entry of entries) {
       const handle = running.current.get(entry.id);
-      if (handle) { handle.pause.pause(); await db.downloads.update(entry.id, { status: 'paused', updatedAt: Date.now() }); }
+      handle?.pause.pause();
+      await db.downloads.update(entry.id, { status: 'paused', updatedAt: Date.now() });
     }
     refresh();
   };
   const resumeAll = async () => {
-    const entries = tasks.filter((task) => task.status === 'paused' && running.current.has(task.id));
-    for (const entry of entries) { running.current.get(entry.id)?.pause.resume(); await db.downloads.update(entry.id, { status: 'downloading', updatedAt: Date.now() }); }
-    refresh(); if (entries.length === 0) toast('刷新后暂停的任务需要逐个选择保存位置再继续', 'info');
+    const entries = tasks.filter((task) => task.status === 'paused' || task.status === 'waiting');
+    for (const entry of entries) {
+      const handle = running.current.get(entry.id);
+      if (handle && entry.status === 'paused') {
+        handle.pause.resume();
+        await db.downloads.update(entry.id, { status: 'downloading', updatedAt: Date.now() });
+      } else if (entry.status === 'paused' || entry.status === 'waiting') {
+        await updateEntry(entry.id, { status: 'waiting' });
+      }
+    }
+    refresh(); scheduleNext();
+    if (entries.length === 0) toast('没有可继续的下载任务', 'info');
   };
   const openOutput = async (path: string, directory: boolean) => {
     try {
@@ -310,15 +432,21 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
         {editing && <div className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 flex items-center justify-between gap-3"><button type="button" className="text-xs text-accent" onClick={() => setSelected(new Set(visibleTasks.map((task) => task.id)))}>全选当前页</button><div className="flex items-center gap-3"><span className="text-xs text-muted">已选 {selectedTasks.length} 项</span><button type="button" disabled={!selectedTasks.length} className="btn btn-sm bg-danger-solid text-white" onClick={() => void onDelete(selectedTasks)}><Icon name="trash" className="w-3.5 h-3.5" />删除</button></div></div>}
       </div>
 
+      {tab === 'active' && (estimatedOverallBytes > 0 || overallSpeed > 0) && <div className="card px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs"><span className="text-muted">总体下载（{tasks.length} 集）</span><span className="text-content">{formatBytes(overallDownloaded)} / {formatBytes(estimatedOverallBytes)} · {estimatedOverallBytes > 0 ? Math.min(100, Math.round(overallDownloaded / estimatedOverallBytes * 100)) : 0}%</span><span className="text-accent">{formatBytes(overallSpeed)}/s</span><span className="text-muted">预计 {formatDuration(overallEta)}</span><span className="flex-1 min-w-4" />{downloadingCount > 0 && <button type="button" className="btn-ghost btn-sm" onClick={() => void pauseAll()}>全部暂停</button>}{(pausedCount > 0 || waitingCount > 0) && <button type="button" className="btn-ghost btn-sm" onClick={() => void resumeAll()}>全部开始</button>}</div>}
+      {settingsOpen && <div className="card px-4 py-3 flex items-center justify-between gap-3"><span className="text-sm text-content">最大同时下载数</span><InputNumber min={1} max={10} value={maxConcurrentDownloads} onChange={(value) => { const next = Math.max(1, Math.min(10, Number(value) || 1)); setMaxConcurrentDownloads(next); localStorage.setItem(DOWNLOAD_CONCURRENCY_KEY, String(next)); scheduleNext(); }} /></div>}
       <div className={portalTarget ? 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin space-y-3 pr-0.5' : 'space-y-3'}>
         {!groups.length && <div className="h-full min-h-56 flex flex-col items-center justify-center text-center text-faint"><div className="w-14 h-14 rounded-2xl bg-chip flex items-center justify-center mb-3"><Icon name={tab === 'active' ? 'download' : 'check'} className="w-7 h-7" /></div><p className="text-sm text-muted">{tab === 'active' ? '暂无下载任务' : '暂无已完成内容'}</p><p className="mt-1 text-xs">{tab === 'active' ? '在播放页点击“下载”即可添加离线内容' : '完成的影片会集中显示在这里'}</p></div>}
         {groups.map((group) => {
           const open = expanded.has(group.key);
-          const progress = group.total > 0 ? Math.min(100, Math.round((group.finished / group.total) * 100)) : group.completed === group.tasks.length ? 100 : 0;
-          return <section key={group.key} className="card !rounded-2xl">
+          const totalBytes = group.tasks.reduce((sum, task) => sum + (task.totalBytes ?? 0), 0);
+          const downloadedBytes = group.tasks.reduce((sum, task) => sum + (task.downloadedBytes ?? (task.status === 'completed' ? task.totalBytes ?? 0 : 0)), 0);
+          const totalSpeed = group.tasks.reduce((sum, task) => sum + (task.status === 'downloading' ? task.bytesPerSecond ?? 0 : 0), 0);
+          const estimatedSeconds = totalSpeed > 0 ? Math.max(0, totalBytes - downloadedBytes) / totalSpeed : undefined;
+          const progress = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : group.tasks.length > 0 ? Math.round(group.tasks.reduce((sum, task) => sum + taskProgress(task), 0) / group.tasks.length) : 0;
+          return <section key={group.key} className="card !rounded-2xl download-group-card">
             <div className="p-3 sm:p-4 flex gap-3 sm:gap-4">
               <div className="w-20 sm:w-24 aspect-[2/3] shrink-0 rounded-lg overflow-hidden bg-chip">{group.cover ? <img src={group.cover} alt="" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-faint"><Icon name="download" className="w-7 h-7" /></div>}</div>
-              <div className="min-w-0 flex-1 flex flex-col"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h2 className="font-medium text-content truncate">{group.title}</h2><p className="mt-1 text-xs text-faint">{group.completed}/{group.tasks.length} 集完成{group.tasks[0]?.totalEpisodes ? ` · 共 ${group.tasks[0].totalEpisodes} 集` : ''}</p></div><div className="flex items-center gap-1 shrink-0">{editing && <input type="checkbox" aria-label={`选择 ${group.title}`} checked={group.tasks.every((task) => selected.has(task.id))} onChange={(event) => setSelected((current) => { const next = new Set(current); group.tasks.forEach((task) => event.target.checked ? next.add(task.id) : next.delete(task.id)); return next; })} className="w-4 h-4" />}<button type="button" aria-label={open ? '收起' : '展开'} className="p-2 rounded-lg hover:bg-hover text-muted" onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })}><Icon name="chevronDown" className={cn('w-4 h-4 transition-transform', open && 'rotate-180')} /></button></div></div><div className="mt-auto pt-4"><div className="flex items-center justify-between text-xs mb-1.5"><span className="text-muted">总体进度</span><span className="text-content tabular-nums">{progress}%</span></div><div className="h-1.5 rounded-full bg-chip overflow-hidden"><div className="h-full bg-accent transition-all" style={{ width: `${progress}%` }} /></div></div></div>
+              <div className="min-w-0 flex-1 flex flex-col"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h2 className="font-medium text-content truncate">{group.title}</h2><p className="mt-1 text-xs text-faint">{group.completed}/{group.tasks.length} 集完成{group.tasks[0]?.totalEpisodes ? ` · 共 ${group.tasks[0].totalEpisodes} 集` : ''}</p></div><div className="flex items-center gap-1 shrink-0">{editing && <input type="checkbox" aria-label={`选择 ${group.title}`} checked={group.tasks.every((task) => selected.has(task.id))} onChange={(event) => setSelected((current) => { const next = new Set(current); group.tasks.forEach((task) => event.target.checked ? next.add(task.id) : next.delete(task.id)); return next; })} className="w-4 h-4" />}<button type="button" aria-label={open ? '收起' : '展开'} className="p-2 rounded-lg hover:bg-hover text-muted" onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })}><Icon name="chevronDown" className={cn('w-4 h-4 transition-transform', open && 'rotate-180')} /></button></div></div><div className="mt-auto pt-4"><div className="flex items-center justify-between text-xs mb-1.5"><span className="text-muted">总体进度</span><span className="text-content tabular-nums">{progress}%</span></div><div className="h-1.5 rounded-full bg-chip overflow-hidden"><div className="h-full bg-accent transition-all" style={{ width: `${progress}%` }} /></div><div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-[11px] text-faint">{group.tasks.filter((task) => task.status === 'downloading').length} 个下载中</span><span className="text-[11px] text-faint">{group.tasks.filter((task) => task.status === 'error').length} 个失败</span><span className="flex-1" />{group.tasks.some((task) => task.status === 'downloading') && <button type="button" className="btn-ghost btn-sm" onClick={() => void pauseGroup(group.tasks)}>全部暂停</button>}{group.tasks.some((task) => task.status === 'paused' || task.status === 'waiting') && <button type="button" className="btn-ghost btn-sm" onClick={() => void resumeGroup(group.tasks)}>全部继续</button>}{group.tasks.some((task) => task.status === 'error') && <button type="button" className="btn-ghost btn-sm" onClick={() => void retryGroup(group.tasks)}>重试失败</button>}<button type="button" className="btn-ghost btn-sm text-danger hover:text-danger" onClick={() => void onDelete(group.tasks)}>删除剧集</button></div></div></div>
             </div>
             {open && <div className="border-t border-line p-3 sm:p-4 bg-surface/40 grid grid-cols-1 xl:grid-cols-2 gap-2">
               {group.tasks.map((task) => {

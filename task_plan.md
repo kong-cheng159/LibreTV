@@ -100,7 +100,7 @@ Phases 10–13 complete; physical acceptance pending
 - **Status:** complete
 
 ## Current scope
-Subtitles and danmaku deferred by user. Prioritize the four selected modules before DLNA, Profiles and standalone cross-host desktop mode; only mark implemented and verified features complete.
+Subtitles and danmaku deferred by user. The four selected modules and navigation separation are implemented. GitHub subscription configuration is now a separate system-settings module; mobile APK packaging is paused because the Next.js server API cannot be bundled as a standalone static WebView. DLNA, Profiles and standalone cross-host desktop mode remain pending.
 
 
 ## Acceptance limits
@@ -111,3 +111,13 @@ Physical TV remote, Android/iOS orientation/storage behavior, real Jellyfin/Emby
 - [x] Group media, personal and family navigation across desktop/mobile/TV
 - [x] Preserve existing entry routes and user data; verify builds and regression
 - **Status:** complete
+
+### Phase 15: Subscription persistence and release delivery
+- [x] Add independent GitHub sync configuration with user-provided Raw URL and optional local Token
+- [x] Keep ordinary third-party subscriptions in Source Management → Subscriptions
+- [x] Create example personal subscription repository and validate `subscriptions.json` format
+- [x] Harden desktop updater workflow and remove build-time Google Fonts dependency
+- [ ] Add startup pull policy for the user's saved personal configuration
+- [ ] Complete signed desktop updater artifact acceptance on an installed client
+- [ ] Android APK packaging (paused)
+- **Status:** in progress

@@ -21,10 +21,12 @@ commands.allow = [
   "desktop_download_choose_directory",
   "desktop_download_default",
   "desktop_download_check_space",
+  "desktop_download_check_directory_space",
   "desktop_download_pick",
   "desktop_download_open",
   "desktop_download_write",
   "desktop_download_close",
   "desktop_download_abort",
-  "open_download_output"
+  "open_download_output",
+  "delete_download_output"
 ]

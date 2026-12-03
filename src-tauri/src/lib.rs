@@ -70,11 +70,13 @@ pub fn run() {
             external_player::desktop_external_player,
             external_player::desktop_choose_external_player,
             open_download_output,
+            delete_download_output,
             download_write::desktop_download_pick,
             download_write::desktop_download_directory,
             download_write::desktop_download_default,
             download_write::desktop_download_choose_directory,
             download_write::desktop_download_check_space,
+            download_write::desktop_download_check_directory_space,
             download_write::desktop_download_open,
             download_write::desktop_download_write,
             download_write::desktop_download_close,
@@ -147,6 +149,20 @@ fn open_download_output(path: String, directory: bool) -> Result<(), String> {
     let canonical = path.canonicalize().map_err(|err| err.to_string())?;
     let target = if directory { canonical.parent().ok_or("文件没有父目录")? } else { canonical.as_path() };
     opener::open(target).map_err(|err| format!("无法打开下载文件：{err}"))
+}
+
+/// 删除由 LibreTV 创建的本地视频文件。
+#[tauri::command]
+fn delete_download_output(path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("下载文件不存在或已移动".to_string());
+    }
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(extension.as_str(), "mp4" | "ts") {
+        return Err("仅支持删除 MP4 或 TS 下载文件".to_string());
+    }
+    fs::remove_file(path).map_err(|err| format!("无法删除下载文件：{err}"))
 }
 
 /// 将 HTTP(S) 媒体地址交给系统默认关联程序。严格限制协议，避免把任意本地命令或文件交给 opener。

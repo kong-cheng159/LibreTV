@@ -4,6 +4,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { Dropdown } from 'antd';
+import { Modal, Checkbox } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import { recordWatchlistPlayback } from '@/lib/watchlist-sync';
@@ -35,6 +37,11 @@ import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
 import { MobilePlaybackActions } from '@/components/mobile-playback-actions';
 import { enqueueDownload } from '@/components/download-manager';
+
+function formatDownloadEstimate(bytes: number | null): string {
+  if (bytes == null) return '计算中…';
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${(bytes / 1024 / 1024).toFixed(0)} MB`;
+}
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { isInWatchlist, isSourceDisabled, isInDisabledSubscription, resolveSource, useAppStore } from '@/lib/store';
@@ -85,6 +92,9 @@ function WatchContent() {
 
   const [reversed, setReversed] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
+  const [downloadPickerOpen, setDownloadPickerOpen] = useState(false);
+  const [downloadSelection, setDownloadSelection] = useState<number[]>([]);
+  const [downloadEstimate, setDownloadEstimate] = useState<number | null>(null);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
@@ -166,6 +176,15 @@ function WatchContent() {
     [videoTitle, skipMarkFallback]
   );
   const skipMark = store.skipMarks[markKey];
+  // 新视频默认启用片头/片尾跳过，各 90 秒；用户保存自定义标记后以自定义值覆盖。
+  const effectiveSkipMark = skipMark ?? {
+    segments: [
+      { type: 'opening' as const, start: 0, end: 90 },
+      { type: 'ending' as const, start: 0, end: -1, tail: 90 },
+    ],
+    enabled: true,
+    updatedAt: 0,
+  };
   const markedCount = skipMark?.segments.length ?? 0;
 
   const watchId = vodId || currentUrl;
@@ -258,7 +277,8 @@ function WatchContent() {
             clearInterval(countdownTimer.current);
             countdownTimer.current = null;
           }
-          goEpisode(currentIndex + 1);
+          // State updater 必须保持纯函数，导航放到当前渲染完成后执行。
+          queueMicrotask(() => goEpisode(currentIndex + 1));
           return null;
         }
         return prev - 1;
@@ -299,6 +319,12 @@ function WatchContent() {
 
   const downloadMany = useCallback(
     (mode: 'one' | 'remaining' | 'all') => {
+      if (mode !== 'one' && episodes.length > 1) {
+        const indices = episodes.map((_, i) => i).filter((i) => mode === 'all' || i >= currentIndex);
+        setDownloadSelection(indices);
+        setDownloadPickerOpen(true);
+        return;
+      }
       if (!episodes.length) {
         if (currentUrl) {
           enqueueDownload({
@@ -349,6 +375,34 @@ function WatchContent() {
     },
     [episodes, currentIndex, currentUrl, videoTitle, detailQuery.data?.videoInfo?.cover, detailQuery.data?.episodeTitles, sourceKey, vodId, toast]
   );
+
+  const confirmDownloadSelection = useCallback(() => {
+    const indices = downloadSelection.filter((i) => episodes[i]);
+    if (!indices.length) return;
+    void (async () => {
+      const estimated = downloadEstimate ?? indices.length * 600 * 1024 * 1024;
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('desktop_download_check_directory_space', { bytes: estimated });
+        } catch (error) { toast(error instanceof Error ? error.message : String(error), 'error'); return; }
+      }
+      for (const i of indices) {
+      enqueueDownload({ url: episodes[i], title: `${videoTitle} 第${i + 1}集`, videoTitle, cover: detailQuery.data?.videoInfo?.cover, sourceKey, vodId, episodeIndex: i, episodeTitle: detailQuery.data?.episodeTitles?.[i], totalEpisodes: episodes.length, format: 'MP4' });
+      }
+      setDownloadPickerOpen(false);
+      toast(`已加入 ${indices.length} 集下载队列`, 'success');
+    })();
+  }, [downloadSelection, downloadEstimate, episodes, videoTitle, detailQuery.data?.videoInfo?.cover, detailQuery.data?.episodeTitles, sourceKey, vodId, toast]);
+
+  useEffect(() => {
+    if (!downloadPickerOpen) return;
+    let cancelled = false;
+    void Promise.all(downloadSelection.map(async (index) => {
+      try { const response = await fetch(episodes[index], { method: 'HEAD' }); const value = Number(response.headers.get('content-length')); return Number.isFinite(value) && value >= 1024 * 1024 ? value : 600 * 1024 * 1024; } catch { return 600 * 1024 * 1024; }
+    })).then((values) => { if (!cancelled) setDownloadEstimate(values.reduce((sum, value) => sum + value, 0)); });
+    return () => { cancelled = true; };
+  }, [downloadPickerOpen, downloadSelection, episodes]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -485,31 +539,23 @@ function WatchContent() {
                 <span className="sm:hidden">{watching ? '已追' : '追剧'}</span>
               </button>
             ) : null}
-            <div className="relative group/dl">
-              <button
-                type="button"
-                className="btn-ghost btn-sm"
-                onClick={() => downloadMany('one')}
-                aria-haspopup="menu"
-              >
+            <Dropdown
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{ items: [
+                { key: 'one', label: '下载本集', onClick: () => void downloadMany('one') },
+                ...(episodes.length > 1 ? [
+                  { key: 'remaining', label: '下载未看后续', onClick: () => void downloadMany('remaining') },
+                  { key: 'all', label: '下载全集', onClick: () => void downloadMany('all') },
+                ] : []),
+              ] }}
+            >
+              <button type="button" className="btn-ghost btn-sm" aria-haspopup="menu">
                 <Icon name="download" className="w-4 h-4 sm:hidden" />
                 <span className="hidden sm:inline">下载</span>
                 <span className="sr-only sm:hidden">下载</span>
               </button>
-              {episodes.length > 1 && (
-                <div className="invisible opacity-0 group-hover/dl:visible group-hover/dl:opacity-100 group-focus-within/dl:visible group-focus-within/dl:opacity-100 transition-opacity absolute right-0 top-full mt-1 z-50 min-w-[9rem] rounded-lg border border-line bg-surface-raised shadow-lg p-1">
-                  <button type="button" className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-content hover:bg-hover" onClick={() => downloadMany('one')}>
-                    下载本集
-                  </button>
-                  <button type="button" className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-content hover:bg-hover" onClick={() => downloadMany('remaining')}>
-                    下载未看后续
-                  </button>
-                  <button type="button" className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-content hover:bg-hover" onClick={() => downloadMany('all')}>
-                    下载全集
-                  </button>
-                </div>
-              )}
-            </div>
+            </Dropdown>
             <button type="button" className="btn-ghost btn-sm" onClick={focusSwitchPanel}>
               切换资源
             </button>
@@ -527,7 +573,7 @@ function WatchContent() {
                   title={videoTitle}
                   adFilter={store.adFilter}
                   autoplayNext={store.autoplayNext}
-                  skipMark={skipMark}
+                  skipMark={effectiveSkipMark}
                   autoSkipSegments={store.autoSkipSegments}
                   volumeBoost={store.volumeBoost}
                   miniProgressBar={store.miniProgressBar}
@@ -698,6 +744,10 @@ function WatchContent() {
           </aside>
         </div>
       </main>
+      <Modal width={760} centered className="download-picker-modal" open={downloadPickerOpen} title={`选择下载集数 · 已选 ${downloadSelection.length}/${episodes.length} 集`} okText="确认加入队列" cancelText="取消" onOk={confirmDownloadSelection} onCancel={() => setDownloadPickerOpen(false)} okButtonProps={{ disabled: downloadSelection.length === 0 }}>
+        <div className="mb-3 flex items-center justify-between text-sm"><span>预计大小约 {formatDownloadEstimate(downloadEstimate)}（已根据可获取的文件大小估算）</span><button type="button" className="text-accent" onClick={() => setDownloadSelection(downloadSelection.length === episodes.length ? [] : episodes.map((_, i) => i))}>{downloadSelection.length === episodes.length ? '取消全选' : '全选'}</button></div>
+        <div className="max-h-80 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 gap-2 p-1">{episodes.map((_, i) => <Checkbox key={i} className="!m-0 rounded-lg border border-line bg-card px-3 py-2 hover:border-accent" checked={downloadSelection.includes(i)} onChange={(event) => setDownloadSelection((current) => event.target.checked ? [...current, i].sort((a, b) => a - b) : current.filter((value) => value !== i))}>第{i + 1}集</Checkbox>)}</div>
+      </Modal>
 
     </div>
   );
