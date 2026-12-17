@@ -8,13 +8,15 @@ import { WatchlistUpdater } from './watchlist-updater';
 import { FamilyAgent } from './family-agent';
 import { DisplayController } from './display-controller';
 import { TVPlaybackControls } from './tv-playback-controls';
-import { ThemeProvider } from './theme';
+import { ThemeProvider, useTheme } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { DownloadSlotProvider } from './download-slot';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
 import { syncOutboundProxyToServer } from '@/lib/outbound-proxy-sync';
+import { ConfigProvider, theme as antdTheme } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -54,6 +56,7 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
+        <AntThemeBridge>
         <ToastProvider>
           {/* 全站常驻：下载事件监听（enqueueDownload）依赖它存在——
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
@@ -62,7 +65,45 @@ export function Providers({ children }: { children: ReactNode }) {
             <AuthProvider><DisplayController /><TVPlaybackControls /><FamilyAgent /><WatchlistUpdater />{children}</AuthProvider>
           </DownloadSlotProvider>
         </ToastProvider>
+        </AntThemeBridge>
       </ThemeProvider>
     </QueryClientProvider>
+  );
+}
+
+function AntThemeBridge({ children }: { children: ReactNode }) {
+  const { resolved } = useTheme();
+  const dark = resolved === 'dark';
+  return (
+    <ConfigProvider
+      locale={zhCN}
+      theme={{
+        algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+        token: {
+          colorPrimary: dark ? '#06b6d4' : '#2563eb',
+          colorInfo: dark ? '#3b82f6' : '#2563eb',
+          colorSuccess: dark ? '#22c55e' : '#16a34a',
+          colorWarning: dark ? '#f59e0b' : '#d97706',
+          colorError: dark ? '#ef4444' : '#dc2626',
+          colorBgBase: dark ? '#090b10' : '#f6f7f9',
+          colorBgContainer: dark ? '#10141f' : '#ffffff',
+          colorBgElevated: dark ? '#131722' : '#ffffff',
+          colorBorder: dark ? '#2a3244' : '#e0e3e8',
+          colorText: dark ? '#f8fafc' : '#1a1a1a',
+          colorTextSecondary: dark ? '#94a3b8' : '#5f6368',
+          borderRadius: 10,
+          controlHeight: 40,
+          fontFamily: "'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+        },
+        components: {
+          Button: { controlHeight: 40, paddingInline: 16 },
+          Input: { activeBorderColor: dark ? '#22d3ee' : '#2563eb', hoverBorderColor: dark ? '#22d3ee' : '#2563eb' },
+          Select: { optionSelectedBg: dark ? 'rgba(6,182,212,.16)' : 'rgba(37,99,235,.1)', optionActiveBg: dark ? '#1e2434' : '#e9ecf0' },
+          Tabs: { itemSelectedColor: dark ? '#22d3ee' : '#2563eb', itemHoverColor: dark ? '#67e8f9' : '#1d4ed8' },
+        },
+      }}
+    >
+      {children}
+    </ConfigProvider>
   );
 }

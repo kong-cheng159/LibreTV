@@ -27,7 +27,8 @@ import {
 } from '@/lib/utils';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../confirm-dialog';
-import { Dropdown, type DropdownOption } from '../dropdown';
+import type { DropdownOption } from '../dropdown';
+import { Select } from 'antd';
 import { Icon } from '../icon';
 import { SectionTitle, Switch } from '../settings-shared';
 import { Spinner } from '../states';
@@ -644,7 +645,7 @@ export function SourceSubscriptions() {
                         <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] text-faint">
                           <Icon name="clock" className="w-3 h-3 shrink-0" />
                           <span>自动刷新</span>
-                          <Dropdown
+                          <Select
                             value={
                               sub.refreshDays ? String(sub.refreshDays) : 'off'
                             }
@@ -654,9 +655,13 @@ export function SourceSubscriptions() {
                                 v === 'off' ? undefined : Number(v)
                               )
                             }
-                            options={REFRESH_OPTIONS}
-                            ariaLabel="自动刷新周期"
-                            className="[&>button]:!py-0.5 [&>button]:!pl-2 [&>button]:!pr-1.5 [&>button]:text-[11px]"
+                            options={REFRESH_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+                            aria-label="自动刷新周期"
+                            showSearch
+                            optionFilterProp="label"
+                            popupMatchSelectWidth={false}
+                            size="small"
+                            className="min-w-20"
                           />
                           {paused ? (
                             <span className="text-warning">

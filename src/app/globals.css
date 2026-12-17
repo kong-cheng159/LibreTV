@@ -686,7 +686,50 @@ body > * {
 .ant-dropdown .ant-dropdown-menu { background: rgb(var(--c-surface)) !important; }
 .ant-dropdown .ant-dropdown-menu-item { color: rgb(var(--c-content)) !important; }
 .ant-dropdown .ant-dropdown-menu-item:hover { background: rgb(var(--c-hover)) !important; }
+.ant-select .ant-select-selector { background: rgb(var(--c-card)) !important; border-color: rgb(var(--c-line)) !important; color: rgb(var(--c-content)) !important; }
+.ant-select .ant-select-selection-item, .ant-select .ant-select-selection-placeholder { color: rgb(var(--c-content)) !important; }
+.ant-select-dropdown { background: rgb(var(--c-surface-raised)) !important; }
+.ant-select-dropdown .ant-select-item { color: rgb(var(--c-content)) !important; }
+.ant-select-dropdown .ant-select-item-option-active { background: rgb(var(--c-hover)) !important; }
+.ant-select-dropdown .ant-select-item-option-selected { background: rgb(var(--c-accent) / .12) !important; color: rgb(var(--c-accent)) !important; }
+.ant-select-dropdown .ant-select-item-option-content .text-faint { color: rgb(var(--c-faint)) !important; }
+.ant-tabs .ant-tabs-tab { color: rgb(var(--c-muted)) !important; }
+.ant-tabs .ant-tabs-tab:hover { color: rgb(var(--c-accent)) !important; }
+.ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn { color: rgb(var(--c-accent)) !important; }
+.ant-tabs .ant-tabs-ink-bar { background: rgb(var(--c-accent)) !important; }
+.ant-tabs .ant-tabs-nav::before { border-bottom-color: rgb(var(--c-line)) !important; }
 .ant-modal-mask { background-color: rgba(0,0,0,.68) !important; }
+.ant-btn { font-weight: 500; }
+.ant-btn-default { background: rgb(var(--c-chip)); border-color: rgb(var(--c-line)); color: rgb(var(--c-content)); }
+.ant-btn-default:hover { color: rgb(var(--c-accent)) !important; border-color: rgb(var(--c-accent)) !important; }
+.ant-input, .ant-input-number, .ant-select-selector, .ant-picker {
+  background: rgb(var(--c-chip)) !important;
+  border-color: rgb(var(--c-line)) !important;
+  color: rgb(var(--c-content)) !important;
+}
+.ant-input::placeholder, .ant-select-selection-placeholder { color: rgb(var(--c-faint)) !important; }
+.ant-input-number-input { color: rgb(var(--c-content)) !important; }
+.ant-form-item-label > label, .ant-typography { color: rgb(var(--c-content)); }
+.ant-empty-description { color: rgb(var(--c-muted)); }
+.ant-alert { border-radius: 10px; }
+.ant-tabs-nav { margin-bottom: 16px !important; }
+.ant-tabs-tab { min-height: 40px; }
+@media (max-width: 639px) {
+  .shell { padding-left: 1rem; padding-right: 1rem; }
+  .ant-modal { max-width: calc(100vw - 24px); margin: 12px auto; }
+  .ant-modal .ant-modal-content { padding: 18px !important; }
+  .ant-tabs-nav-list { min-width: max-content; }
+  .ant-tabs-nav-wrap { overflow-x: auto; }
+  .ant-btn { min-height: 40px; }
+  .ant-select { max-width: 100%; }
+  .family-page .ant-tabs-tab { padding-inline: 10px; }
+  .family-page .ant-tabs-nav { margin-bottom: 12px !important; }
+  .family-status-card > .flex { align-items: flex-start; flex-direction: column; }
+  .family-status-card .ant-btn { width: 100%; }
+  .remote-page .grid-cols-3 { grid-template-columns: 1fr; }
+  .remote-page form { flex-wrap: wrap; }
+  .remote-page form .btn-primary { width: 100%; }
+}
 #app-sidebar .ant-menu-inline .ant-menu-item { padding-left: 12px !important; }
 #app-sidebar .ant-menu-sub .ant-menu-item { height: auto; line-height: 1.4; padding-block: 8px; padding-left: 44px !important; font-size: 12px; }
 #app-sidebar .ant-menu-submenu-arrow { color: currentColor; }

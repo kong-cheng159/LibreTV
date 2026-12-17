@@ -1,7 +1,7 @@
 'use client';
 import { Suspense, useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { SectionNavigation } from '@/components/section-navigation';
+import { useSearchParams, useRouter } from 'next/navigation';
+import { Alert, Button, Empty, Select, Tabs } from 'antd';
 import Link from 'next/link';
 import Image from 'next/image';
 import { AppShell } from '@/components/app-shell';
@@ -34,6 +34,7 @@ export default function FamilyPage() {
 }
 function FamilyContent() {
   const search = useSearchParams();
+  const router = useRouter();
   const requestedTab = search.get('tab');
   const tab =
     requestedTab === 'pairing' || requestedTab === 'sync'
@@ -127,20 +128,18 @@ function FamilyContent() {
   };
   return (
     <AppShell>
-      <main className="shell py-6 w-full max-w-5xl space-y-5">
+      <main className="shell family-page py-5 sm:py-7 w-full max-w-6xl space-y-5">
         <div>
           <h1 className="section-title">家庭互联</h1>
-          <SectionNavigation
-            label="家庭互联分类"
-            active={`/family?tab=${tab}`}
-            links={[
-              { href: '/family?tab=devices', label: '设备管理' },
-              {
-                href: '/family?tab=pairing',
-                label: `配对新设备${state?.pending.length ? `（${state.pending.length}）` : ''}`,
-              },
-              { href: '/family?tab=sync', label: '同步与冲突' },
-              { href: '/remote', label: '手机遥控' },
+          <Tabs
+            className="family-tabs"
+            activeKey={tab}
+            onChange={(key) => router.push(key === 'remote' ? '/remote' : `/family?tab=${key}`)}
+            items={[
+              { key: 'devices', label: '设备管理' },
+              { key: 'pairing', label: `配对新设备${state?.pending.length ? `（${state.pending.length}）` : ''}` },
+              { key: 'sync', label: '同步与冲突' },
+              { key: 'remote', label: '手机遥控' },
             ]}
           />
           <p className="mt-2 text-sm text-muted">
@@ -154,26 +153,20 @@ function FamilyContent() {
         ) : (
           <>
             {error && (
-              <div className="card p-4 text-sm text-warning">
-                {error}
-                <p className="mt-2">
+              <Alert type="error" showIcon message={error} description={<p>
                   手机设备请使用
                   <Link href="/remote" className="text-accent">
                     手机遥控
                   </Link>
                   ；家庭授权由主设备管理。
-                </p>
-              </div>
+                </p>} />
             )}
             {state?.gatewayError && (
-              <p className="text-sm text-warning">
-                家庭连接端口启动失败：{state.gatewayError}
-                。请检查端口占用，或关闭家庭互联后调整 FAMILY_PORT。
-              </p>
+              <Alert type="warning" showIcon message={`家庭连接端口启动失败：${state.gatewayError}。请检查端口占用，或关闭家庭互联后调整 FAMILY_PORT。`} />
             )}
             {state && (
               <>
-                <section className="card p-5 space-y-3">
+                <section className="card family-status-card p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap justify-between gap-3">
                     <div>
                       <h2 className="font-medium text-content">
@@ -183,18 +176,16 @@ function FamilyContent() {
                         仅接受局域网连接，新设备需在此确认。
                       </p>
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      type="primary"
                       disabled={busy}
-                      className="btn-primary btn-sm"
+                      size="middle"
                       onClick={() =>
                         void action({
                           action: state.enabled ? 'disable' : 'enable',
                         })
                       }
-                    >
-                      {state.enabled ? '关闭家庭互联' : '开启并同步本机'}
-                    </button>
+                    >{state.enabled ? '关闭家庭互联' : '开启并同步本机'}</Button>
                   </div>
                   {state.enabled && tab === 'sync' && (
                     <>
@@ -267,15 +258,13 @@ function FamilyContent() {
                           手机连接同一局域网，扫描二维码或打开下方地址。输入配对码后，在主设备确认设备名称。
                         </p>
                         {state.urls.length > 1 && (
-                          <select
-                            className="input"
+                          <Select
+                            className="w-full"
                             value={address}
-                            onChange={(event) => setAddress(event.target.value)}
-                          >
-                            {state.urls.map((url) => (
-                              <option key={url}>{url}</option>
-                            ))}
-                          </select>
+                            onChange={setAddress}
+                            options={state.urls.map((url) => ({ value: url, label: url }))}
+                            showSearch
+                          />
                         )}
                         <p className="text-sm text-accent break-all">
                           {address || '未发现可用局域网地址，请检查网络连接。'}
@@ -345,6 +334,7 @@ function FamilyContent() {
                     {tab === 'devices' && (
                       <section className="card p-5 space-y-3">
                         <h2 className="font-medium text-content">已配对设备</h2>
+                        {state.devices.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已配对设备" />}
                         {state.devices.map((device) => (
                           <div
                             key={device.id}

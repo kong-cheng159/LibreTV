@@ -1,11 +1,12 @@
 'use client';
 
 import { useCallback, useState, type ReactNode } from 'react';
+import { Select } from 'antd';
 import { cn, formatDisableTtl } from '@/lib/utils';
 import { isInDisabledSubscription, useAppStore } from '@/lib/store';
 import { useToast } from './toast';
 import { Icon } from './icon';
-import { Dropdown, type DropdownOption } from './dropdown';
+import type { DropdownOption } from './dropdown';
 import { Spinner } from './states';
 
 /**
@@ -117,9 +118,7 @@ export function Switch({
 }
 
 /**
- * 设置行下拉：自定义样式的下拉组件（见 Dropdown），替代原生 <select>——
- * 原生展开面板由操作系统渲染，与站点风格割裂且暗色模式下突兀；
- * 选中的详细说明由调用方经 description 随选项动态展示（对齐 ToggleRow 的布局）。
+ * 设置行下拉：统一使用 Ant Design Select，支持搜索与键盘操作。
  */
 export function SelectRow({
   label,
@@ -141,12 +140,16 @@ export function SelectRow({
         <div className="text-sm text-content">{label}</div>
         {description && <div className="text-xs text-faint">{description}</div>}
       </div>
-      <Dropdown
+      <Select
         value={value}
         onChange={onChange}
-        options={options}
-        ariaLabel={label}
-        className="shrink-0 [&>button]:!py-1.5 [&>button]:!pl-2.5 [&>button]:!pr-2 [&>button]:text-xs"
+        options={options.map((option) => ({ value: option.value, label: option.label, title: option.hint }))}
+        aria-label={label}
+        showSearch
+        optionFilterProp="label"
+        popupMatchSelectWidth={false}
+        className="shrink-0 min-w-28"
+        optionRender={(option) => <div><div>{option.data.label}</div>{option.data.title && <div className="text-xs text-faint">{option.data.title}</div>}</div>}
       />
     </div>
   );

@@ -14,8 +14,8 @@ import {
 } from './preference-panels';
 import type { SettingSection } from '@/lib/navigation';
 import { GithubSyncPanel } from './github-sync-panel';
-import { InputNumber } from 'antd';
-import { useState } from 'react';
+import { InputNumber, Select } from 'antd';
+import { useEffect, useState } from 'react';
 
 const DOWNLOAD_CONCURRENCY_KEY = 'libretv-download-concurrency';
 export function SystemPanel({ section }: { section: SettingSection }) {
@@ -76,10 +76,11 @@ export function SystemPanel({ section }: { section: SettingSection }) {
 }
 
 function DownloadConcurrencySetting() {
-  const [value, setValue] = useState(() => {
+  const [value, setValue] = useState(3);
+  useEffect(() => {
     const saved = Number(localStorage.getItem(DOWNLOAD_CONCURRENCY_KEY));
-    return Number.isFinite(saved) && saved >= 1 && saved <= 10 ? Math.floor(saved) : 3;
-  });
+    if (Number.isFinite(saved) && saved >= 1 && saved <= 10) setValue(Math.floor(saved));
+  }, []);
   return <section className="card p-4 flex items-center justify-between gap-4"><div><h3 className="text-sm text-content">最大同时下载数</h3><p className="mt-1 text-xs text-faint">控制后台并行下载任务数量，其他任务会排队等待。</p></div><InputNumber min={1} max={10} value={value} onChange={(next) => { const normalized = Math.max(1, Math.min(10, Number(next) || 1)); setValue(normalized); localStorage.setItem(DOWNLOAD_CONCURRENCY_KEY, String(normalized)); }} /></section>;
 }
 function ThemeSettings() {
@@ -88,17 +89,16 @@ function ThemeSettings() {
     <section className="card p-4">
       <label className="flex items-center justify-between gap-3 text-sm">
         外观主题
-        <select
-          className="input"
+        <Select
           value={theme}
-          onChange={(event) =>
-            setTheme(event.target.value as 'light' | 'dark' | 'system')
-          }
-        >
-          <option value="system">跟随系统</option>
-          <option value="dark">深色</option>
-          <option value="light">浅色</option>
-        </select>
+          className="min-w-32"
+          options={[
+            { value: 'system', label: '跟随系统' },
+            { value: 'dark', label: '深色' },
+            { value: 'light', label: '浅色' },
+          ]}
+          onChange={(value) => setTheme(value as 'light' | 'dark' | 'system')}
+        />
       </label>
     </section>
   );
