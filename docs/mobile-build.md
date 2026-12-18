@@ -1,5 +1,7 @@
 # Android 移动端构建
 
+本文记录仓库已有的 Tauri Android 构建流程。独立原生客户端的功能范围、工程结构和调试 APK 验收见 [LibreTV 独立安卓客户端建设方案](android-client-plan.md)。
+
 ## 必需环境
 
 - Android Studio（包含 Android SDK Manager）
