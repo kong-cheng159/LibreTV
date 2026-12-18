@@ -80,3 +80,9 @@ src-tauri/resources/standalone/*
 
 # 家庭同步数据库（包含家庭设备和私有同步数据）
 .family/
+
+# 独立安卓工程的本机构建产物与 SDK 路径
+mobile-android/.gradle/
+mobile-android/**/build/
+mobile-android/local.properties
+mobile-android/.idea/
