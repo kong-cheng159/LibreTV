@@ -29,6 +29,10 @@ LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基�
 
 可在侧栏“家庭互联”开启 SQLite 同步、设备配对与手机遥控，默认关闭。家庭服务需要 Node.js 22.13+；Docker 需映射家庭端口并持久化数据库，详见 [家庭互联说明](docs/family.md)。字幕与弹幕增强暂缓。
 
+## 安卓客户端
+
+独立安卓工程在 `mobile-android/`。它自己请求用户导入的点播源，不依赖这台电脑上的 LibreTV 服务。构建、尚未在真机上验证的项目和隐私边界见 [mobile-android/README.md](mobile-android/README.md)。历史的 Tauri Android 流程仍记录在 [docs/mobile-build.md](docs/mobile-build.md)。
+
 ## 部署
 
 ### Docker（推荐）

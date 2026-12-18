@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文是否发出由数据源上的 allowCleartext 决定。
+  系统网络安全配置无法预写用户导入的主机，因此这里允许明文，TLS 仍走系统校验，不信任自定义证书。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
