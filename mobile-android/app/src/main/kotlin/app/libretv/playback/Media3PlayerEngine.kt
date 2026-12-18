@@ -10,15 +10,11 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
-/**
- * 只负责把已经筛过的地址和请求头交给 Media3。
- * 跨主机重定向时丢掉凭据的逻辑在 OkHttp 数据源请求里；ExoPlayer 自己的重定向还不做这一步。
- * 界面目前走状态机，不把这个引擎接到页面上，避免在没有设备时声称已经播出来。
- */
 @UnstableApi
 class Media3PlayerEngine(context: Context) : PlayerEngine {
     private val appContext = context.applicationContext
-    private var player: ExoPlayer? = null
+    var player: ExoPlayer? = null
+        private set
 
     override fun prepare(request: PlaybackRequest) {
         release()
@@ -31,8 +27,9 @@ class Media3PlayerEngine(context: Context) : PlayerEngine {
         val created = ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(sources)
             .build()
-        created.setMediaItem(MediaItem.fromUri(request.url))
-        created.prepare()
+        created.setMediaItem(MediaItem.Builder().setUri(request.url)
+            .apply { if (request.kind == app.libretv.source.MediaKind.HLS) setMimeType("application/x-mpegURL") }
+            .build())
         created.playWhenReady = false
         player = created
     }

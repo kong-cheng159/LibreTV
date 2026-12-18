@@ -3,7 +3,9 @@ package app.libretv.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import app.libretv.data.FakeCatalogGateway
+import app.libretv.data.CatalogGateway
+import app.libretv.data.HttpCatalogGateway
+import app.libretv.data.StoredSource
 import app.libretv.playback.PlayPhase
 import app.libretv.source.ClassifiedFailure
 import app.libretv.source.DetailLoad
@@ -15,6 +17,7 @@ import app.libretv.ui.state.AppState
 import app.libretv.ui.state.initialState
 import app.libretv.ui.state.reduce
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,21 +29,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 class LibreViewModel(
     formFactor: FormFactor,
-    private val gateway: FakeCatalogGateway = FakeCatalogGateway(),
+    private val gateway: CatalogGateway = HttpCatalogGateway(),
 ) : ViewModel() {
-    private val _state = MutableStateFlow(initialState(formFactor))
+    private val _state = MutableStateFlow(initialState(formFactor).copy(sources = listOf(
+        StoredSource("360zy", "360资源站", apiUrl = "https://360zy.com/api.php/provide/vod/"),
+    )))
     val state: StateFlow<AppState> = _state.asStateFlow()
     private val _finish = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val finish: SharedFlow<Unit> = _finish.asSharedFlow()
 
     private var searchJob: Job? = null
     private var detailJob: Job? = null
-    private var readyJob: Job? = null
-    private var tickerJob: Job? = null
-    private var armedGeneration: Long? = null
 
     fun onEvent(event: AppEvent) {
         val result = reduce(_state.value, event, System.currentTimeMillis())
@@ -51,7 +54,6 @@ class LibreViewModel(
             is AppEvent.OpenHit, is AppEvent.ContinueWatching -> launchDetail()
             else -> Unit
         }
-        syncPlayer()
     }
 
     private fun launchSearch() {
@@ -66,7 +68,7 @@ class LibreViewModel(
                 launch {
                     gate.withPermit {
                         val outcome = try {
-                            gateway.search(source, board.query)
+                            withContext(Dispatchers.IO) { gateway.search(source, board.query) }
                         } catch (error: Exception) {
                             SourceOutcome(
                                 source.sourceId,
@@ -90,7 +92,7 @@ class LibreViewModel(
         detailJob?.cancel()
         detailJob = viewModelScope.launch {
             val load = try {
-                gateway.detail(source, detail.vodId)
+                withContext(Dispatchers.IO) { gateway.detail(source, detail.vodId) }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 DetailLoad.Err(ClassifiedFailure(FailureKind.UNREACHABLE, "detail", source.name, "请求失败"))
@@ -99,37 +101,6 @@ class LibreViewModel(
                 is DetailLoad.Ok -> onEvent(AppEvent.DetailArrived(requestId, load.detail))
                 is DetailLoad.Err -> onEvent(AppEvent.DetailFailed(requestId, load.failure))
             }
-        }
-    }
-
-    private fun syncPlayer() {
-        val player = _state.value.player
-        if (player == null) {
-            readyJob?.cancel()
-            armedGeneration = null
-        } else if (player.phase == PlayPhase.RESOLVING && armedGeneration != player.generation) {
-            readyJob?.cancel()
-            armedGeneration = player.generation
-            val generation = player.generation
-            readyJob = viewModelScope.launch {
-                delay(150)
-                onEvent(AppEvent.PlayerReady(generation, 600_000))
-            }
-        }
-        val playing = _state.value.player
-        if (playing?.phase == PlayPhase.PLAYING) {
-            if (tickerJob?.isActive != true) {
-                tickerJob = viewModelScope.launch {
-                    while (isActive) {
-                        delay(500)
-                        val current = _state.value.player ?: break
-                        if (current.phase != PlayPhase.PLAYING) break
-                        onEvent(AppEvent.Tick(current.generation, current.positionMs + 500))
-                    }
-                }
-            }
-        } else {
-            tickerJob?.cancel()
         }
     }
 

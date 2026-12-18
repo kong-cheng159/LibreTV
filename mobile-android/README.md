@@ -15,6 +15,8 @@ $env:ANDROID_HOME = "C:\Users\Administrator\AppData\Local\Android\Sdk"
 
 调试包路径：`app/build/outputs/apk/debug/app-debug.apk`。
 
+手机和 TV 启动后可用预置的 360 资源站搜索，也可自行添加 Apple CMS 源。选择有媒体地址的剧集后，Media3 会加载视频。
+
 仓库路径含中文时，AGP 默认拒绝构建。`gradle.properties` 里已设置 `android.overridePathCheck=true`。该选项仍会打印实验性警告。
 
 同一路径下，Gradle 的单元测试进程会报 `ClassNotFoundException: app.libretv.LogicTest`，测试类文件本身已生成。把工程目录映射到纯英文盘符后再执行测试即可：
@@ -69,9 +71,11 @@ subst L: /d
 
 ## 当前实现
 
+Debug 和 Release 均通过 HttpCatalogGateway 请求真实数据。
+
 界面状态在进程内。Room 表结构（`app/schemas`）和 DataStore 键已经写好，界面还没有调用它们。进程结束后，源、历史、收藏、进度和下载队列会丢掉。
 
-播放页用固定时长推进进度条。`Media3PlayerEngine` 可以创建 ExoPlayer，界面还没有把画面接到这个引擎。OkHttp 传输层会在跨主机重定向时收紧请求头；ExoPlayer 内部重定向是否同样收紧，还没有设备验证。
+播放页使用 ExoPlayer 解码，并读取实际媒体时长和播放位置。
 
 搜索只请求第一页（`ac=videolist&wd=`）。详情走 `ac=videolist&ids=`，列表里没有剧集时再尝试 HTML 详情页。
 

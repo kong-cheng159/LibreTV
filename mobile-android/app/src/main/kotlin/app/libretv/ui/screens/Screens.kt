@@ -240,9 +240,12 @@ fun DetailScreen(state: AppState, takeInitialFocus: Boolean, onEvent: (AppEvent)
 @Composable
 fun PlayerScreen(state: AppState, takeInitialFocus: Boolean, onEvent: (AppEvent) -> Unit) {
     val player = state.player ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val engine = remember(player.generation, player.request) { app.libretv.playback.Media3PlayerEngine(context) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(player.title, style = MaterialTheme.typography.headlineSmall)
+        VideoSurface(engine, player, onEvent)
         Text("${player.episodeTitle} · ${phaseLabel(player.phase)}")
         player.failure?.let { Text("播放失败。可以重试，或返回详情换线路。") }
         val duration = player.durationMs
@@ -254,6 +257,7 @@ fun PlayerScreen(state: AppState, takeInitialFocus: Boolean, onEvent: (AppEvent)
             value = fraction.coerceIn(0f, 1f),
             onValueChange = { value ->
                 val target = if (duration != null && duration > 0) (value * duration).toLong() else 0L
+                engine.seekTo(target)
                 onEvent(AppEvent.SeekTo(target))
             },
             modifier = Modifier.fillMaxWidth(),
@@ -262,7 +266,13 @@ fun PlayerScreen(state: AppState, takeInitialFocus: Boolean, onEvent: (AppEvent)
             FocusButton(
                 if (player.phase == PlayPhase.PLAYING) "暂停" else "播放",
                 takeInitialFocus,
-            ) { onEvent(AppEvent.TogglePlay) }
+            ) {
+                if (player.phase == PlayPhase.PLAYING) engine.pause() else {
+                    if (player.phase == PlayPhase.COMPLETED) engine.seekTo(0)
+                    engine.play()
+                }
+                onEvent(AppEvent.TogglePlay)
+            }
             Button(onClick = { onEvent(AppEvent.NextEpisode) }) { Text("下一集") }
             Button(onClick = { onEvent(AppEvent.RetryPlayback) }) { Text("重试") }
         }
