@@ -7,6 +7,10 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class SkipReason {
     INVALID_PROTOCOL,
@@ -24,7 +28,11 @@ data class VodDraft(
     val detailUrl: String?,
     val isAdult: Boolean,
     val cleartext: Boolean,
-)
+    val protocol: String = APPLE_CMS_JSON,
+    val tvBox: TvBoxSource? = null,
+) {
+    val catalogIdentity: String get() = catalogSourceIdentity(protocol, apiUrl, tvBox)
+}
 
 data class SkippedItem(val label: String?, val reason: SkipReason)
 
@@ -42,7 +50,7 @@ data class ImportPreview(
 
 private val json = Json { ignoreUnknownKeys = true }
 
-fun previewImport(raw: String, existingUrls: Set<String>): ImportPreview {
+fun previewImport(raw: String, existingUrls: Set<String>, baseUrl: String? = null): ImportPreview {
     val text = raw.removePrefix("\uFEFF")
     if (text.toByteArray(Charsets.UTF_8).size > SourcePolicy.MAX_IMPORT_BYTES) {
         return fatalPreview("文件超过 2MB")
@@ -55,7 +63,7 @@ fun previewImport(raw: String, existingUrls: Set<String>): ImportPreview {
     }
     return when (root) {
         is JsonArray -> parseVodItems(null, root, liveSkipped = 0, existingUrls)
-        is JsonObject -> parseObject(root, existingUrls)
+        is JsonObject -> parseObject(root, existingUrls, baseUrl)
         else -> fatalPreview("不是有效的 JSON")
     }
 }
@@ -86,7 +94,7 @@ fun previewManual(
     }
 }
 
-private fun parseObject(root: JsonObject, existingUrls: Set<String>): ImportPreview {
+private fun parseObject(root: JsonObject, existingUrls: Set<String>, baseUrl: String?): ImportPreview {
     if (root.containsKey("sources") && root["sources"] !is JsonArray && root["sources"] !is JsonNull) {
         return fatalPreview("sources 不是数组")
     }
@@ -94,12 +102,74 @@ private fun parseObject(root: JsonObject, existingUrls: Set<String>): ImportPrev
         return fatalPreview("liveSources 不是数组")
     }
     val hasSources = root.containsKey("sources")
+    val hasTvBoxSites = root["sites"] is JsonArray
     val hasLive = root.containsKey("liveSources")
-    if (!hasSources && !hasLive) return fatalPreview("缺少 sources 数组")
+    if (!hasSources && !hasLive && !hasTvBoxSites) return fatalPreview("缺少 sources 数组或 TVBox sites 数组")
     val listName = optionalListName(root["name"])
-    val items = (root["sources"] as? JsonArray) ?: JsonArray(emptyList())
-    val liveSkipped = (root["liveSources"] as? JsonArray)?.size ?: 0
-    return parseVodItems(listName, items, liveSkipped, existingUrls)
+    val libreSources = root["sources"] as? JsonArray
+    val tvBoxSites = root["sites"] as? JsonArray
+    val supportedTvBoxSites = if (libreSources == null) tvBoxVodSites(root, tvBoxSites, baseUrl) else null
+    val items = libreSources
+        ?: supportedTvBoxSites
+        ?: JsonArray(emptyList())
+    val liveSkipped = ((root["liveSources"] as? JsonArray)?.size ?: 0) +
+        ((root["lives"] as? JsonArray)?.size ?: 0)
+    val parsed = parseVodItems(listName, items, liveSkipped, existingUrls)
+    val unsupported = if (supportedTvBoxSites == null) 0 else tvBoxSites.orEmpty().size - supportedTvBoxSites.size
+    return if (unsupported > 0) parsed.copy(
+        warnings = parsed.warnings + "跳过 $unsupported 个协议或地址不受支持的 TVBox 站点",
+    ) else parsed
+}
+
+/** Converts the directly usable subset of a TVBox config into LibreTV source drafts. */
+private fun tvBoxVodSites(root: JsonObject, sites: JsonArray?, baseUrl: String?): JsonArray? {
+    if (sites == null) return null
+    fun absolute(raw: String): String? {
+        val url = raw.trim().toHttpUrlOrNull() ?: baseUrl?.toHttpUrlOrNull()?.resolve(raw.trim())
+        return url?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.toString()
+    }
+    val resolvers = parseTvBoxJsonResolvers(root)
+    val converted = sites.mapNotNull { element ->
+        val site = element as? JsonObject ?: return@mapNotNull null
+        val api = (site["api"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+        val type = (site["type"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        val spiderClass = api.takeIf { type == 3 && it.startsWith("csp_") }?.removePrefix("csp_")
+        val protocol = when {
+            spiderClass != null -> CATVOD_SPIDER
+            type == 0 -> APPLE_CMS_XML
+            type == 4 -> TVBOX_REMOTE
+            type == 1 || (type == null && api.contains("/api.php/provide/vod", ignoreCase = true)) -> APPLE_CMS_JSON
+            else -> return@mapNotNull null
+        }
+        val jar = ((site["jar"] ?: root["spider"]) as? JsonPrimitive)?.contentOrNull
+        val address = if (spiderClass == null) absolute(api) else {
+            val remoteJar = jar?.substringBefore(';')?.let(::absolute)?.takeIf { it.startsWith("https://") }
+            if (spiderClass.isBlank() || remoteJar == null) return@mapNotNull null
+            remoteJar
+        } ?: return@mapNotNull null
+        val ext = when (val value = site["ext"]) {
+            null, JsonNull -> ""
+            is JsonPrimitive -> value.contentOrNull.orEmpty().let {
+                if (it.startsWith("./") || it.startsWith("../")) absolute(it) ?: it else it
+            }
+            else -> value.toString()
+        }
+        val namespacedKey = (site["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val metadata = TvBoxSource(
+            siteKey = namespacedKey.ifBlank { api },
+            extension = ext,
+            spiderClass = spiderClass,
+            resolvers = resolvers,
+        )
+        val name = (site["name"] as? JsonPrimitive)?.contentOrNull
+        buildJsonObject {
+            put("url", address)
+            put("internalProtocol", protocol)
+            put("internalTvBox", json.encodeToJsonElement(TvBoxSource.serializer(), metadata))
+            if (!name.isNullOrBlank()) put("name", name)
+        }
+    }
+    return JsonArray(converted)
 }
 
 private fun parseVodItems(
@@ -124,12 +194,12 @@ private fun parseVodItems(
             continue
         }
         val draft = readDraft(element, warnings, skipped) ?: continue
-        if (!seen.add(draft.apiUrl)) {
-            skipped += SkippedItem(draft.apiUrl, SkipReason.DUPLICATE_IN_FILE)
+        if (!seen.add(draft.catalogIdentity)) {
+            skipped += SkippedItem(draft.name, SkipReason.DUPLICATE_IN_FILE)
             continue
         }
         when {
-            draft.apiUrl in existingUrls -> duplicates += draft
+            draft.catalogIdentity in existingUrls -> duplicates += draft
             draft.cleartext -> cleartextPending += draft
             else -> accepted += draft
         }
@@ -183,6 +253,12 @@ private fun readDraft(
         detailUrl = detail,
         isAdult = obj["isAdult"]?.let { (it as? JsonPrimitive)?.booleanOrNull } ?: false,
         cleartext = normalized.cleartext,
+        protocol = (obj["internalProtocol"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it in setOf(APPLE_CMS_JSON, APPLE_CMS_XML, TVBOX_REMOTE, CATVOD_SPIDER) } ?: APPLE_CMS_JSON,
+        tvBox = obj["internalTvBox"]?.let {
+            runCatching { json.decodeFromJsonElement(TvBoxSource.serializer(), it) }.getOrNull()
+                ?.copy(approvedSha256 = null, selectedResolver = null)
+        },
     )
 }
 

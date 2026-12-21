@@ -13,9 +13,42 @@ sealed interface DetailLoad {
 
 class AppleCmsClient(private val transport: TextTransport) {
     fun search(sourceName: String, sourceId: String, apiUrl: String, allowCleartext: Boolean, query: String): SourceOutcome {
+        return loadFilms(sourceName, sourceId, apiUrl, allowCleartext, listOf("wd" to query))
+    }
+
+    fun browse(
+        sourceName: String,
+        sourceId: String,
+        apiUrl: String,
+        allowCleartext: Boolean,
+        categoryId: String?,
+        page: Int,
+        filters: Map<String, String>,
+    ): SourceOutcome {
+        val params = listOfNotNull(categoryId?.let { "t" to it }) +
+            filters.toList()
+        return loadFilms(sourceName, sourceId, apiUrl, allowCleartext, params, page, categoryId)
+    }
+
+    fun categories(sourceName: String, apiUrl: String, allowCleartext: Boolean): List<CatalogCategory> {
+        if (cleartextBlock(sourceName, "categories", apiUrl, allowCleartext) != null) return emptyList()
+        val url = cmsEndpoint(apiUrl, listOf("ac" to "list"))
+        val fetched = transport.get(url, SourcePolicy.cmsRequestHeaders(), allowedHosts(apiUrl))
+        return if (fetched.failure == null) CmsParser.parseCategories(fetched.body) else emptyList()
+    }
+
+    private fun loadFilms(
+        sourceName: String,
+        sourceId: String,
+        apiUrl: String,
+        allowCleartext: Boolean,
+        filters: List<Pair<String, String>>,
+        page: Int = 1,
+        categoryId: String? = null,
+    ): SourceOutcome {
         val blocked = cleartextBlock(sourceName, "search", apiUrl, allowCleartext)
         if (blocked != null) return SourceOutcome(sourceId, sourceName, emptyList(), blocked)
-        val url = cmsEndpoint(apiUrl, listOf("ac" to "videolist", "wd" to query, "pg" to "1"))
+        val url = cmsEndpoint(apiUrl, listOf("ac" to "videolist", "pg" to page.coerceAtLeast(1).toString()) + filters)
         val fetched = transport.get(url, SourcePolicy.cmsRequestHeaders(), allowedHosts(apiUrl))
         val failure = fetched.failure
         if (failure != null) {
@@ -23,9 +56,13 @@ class AppleCmsClient(private val transport: TextTransport) {
         }
         return try {
             val hits = CmsParser.parseSearch(fetched.body).map { hit ->
-                SourceHit(sourceId, sourceName, hit.vodId, hit.title, hit.cover, hit.year, hit.typeName, hit.remarks)
+                SourceHit(sourceId, sourceName, hit.vodId, hit.title, hit.cover, hit.year, hit.typeName, hit.remarks, hit.area, hit.language)
             }
-            SourceOutcome(sourceId, sourceName, hits, null)
+            SourceOutcome(
+                sourceId, sourceName, hits, null,
+                pageCount = CmsParser.parsePageCount(fetched.body),
+                catalogFilters = categoryId?.let { CmsParser.parseCatalogFilters(fetched.body, it) }.orEmpty(),
+            )
         } catch (_: CmsFormatException) {
             SourceOutcome(
                 sourceId,

@@ -12,6 +12,10 @@ class CmsFormatException(message: String) : Exception(message)
 
 enum class MediaKind { HLS, MP4, OTHER }
 
+data class CatalogCategory(val id: String, val name: String, val filters: List<CatalogFilter> = emptyList())
+data class CatalogFilter(val key: String, val name: String, val options: List<CatalogFilterOption>)
+data class CatalogFilterOption(val name: String, val value: String)
+
 data class RawHit(
     val vodId: String,
     val title: String,
@@ -19,6 +23,8 @@ data class RawHit(
     val year: String?,
     val typeName: String?,
     val remarks: String?,
+    val area: String? = null,
+    val language: String? = null,
 )
 
 data class ParsedEpisode(
@@ -55,6 +61,46 @@ private val datedM3u8 = Regex(
 )
 
 object CmsParser {
+    fun parseCategories(body: String): List<CatalogCategory> {
+        val root = parseObject(body) ?: return emptyList()
+        val rows = root["class"] as? JsonArray ?: root["list"] as? JsonArray ?: return emptyList()
+        return rows.mapNotNull { row ->
+            val item = row as? JsonObject ?: return@mapNotNull null
+            // Some list responses return film rows rather than categories.
+            if ("vod_id" in item) return@mapNotNull null
+            val id = (item.primitive("type_id") ?: item.primitive("typeId"))?.trim().orEmpty()
+            val name = (item.primitive("type_name") ?: item.primitive("typeName"))?.trim().orEmpty()
+            if (id.isBlank() || name.isBlank()) null else CatalogCategory(id, name, readFilters(root, id))
+        }.distinctBy { it.id }
+    }
+
+    fun parsePageCount(body: String): Int? = parseObject(body)?.primitive("pagecount")?.toIntOrNull()?.coerceAtLeast(1)
+
+    fun parseCatalogFilters(body: String, categoryId: String): List<CatalogFilter> =
+        parseObject(body)?.let { readFilters(it, categoryId) }.orEmpty()
+
+    private fun readFilters(root: JsonObject, categoryId: String): List<CatalogFilter> {
+        val raw = root["filters"]
+        val groups = when (raw) {
+            is JsonObject -> raw[categoryId] as? JsonArray
+            is JsonArray -> raw
+            else -> null
+        } ?: return emptyList()
+        return groups.mapNotNull { group ->
+            val item = group as? JsonObject ?: return@mapNotNull null
+            val key = item.primitive("key")?.takeIf {
+                it.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,31}")) && it !in setOf("ac", "t", "pg", "wd", "ids", "at")
+            } ?: return@mapNotNull null
+            val options = (item["value"] as? JsonArray).orEmpty().mapNotNull option@{ row ->
+                val value = row as? JsonObject ?: return@option null
+                val id = value.primitive("v") ?: return@option null
+                val name = value.primitive("n") ?: return@option null
+                if (name.isBlank() || id.isBlank()) null else CatalogFilterOption(name, id)
+            }.distinctBy { it.value }
+            if (options.isEmpty()) null else CatalogFilter(key, item.primitive("name").orEmpty().ifBlank { key }, options)
+        }.distinctBy { it.key }
+    }
+
     fun parseSearch(body: String): List<RawHit> {
         val root = parseObject(body) ?: throw CmsFormatException("API返回的数据格式无效")
         val list = root["list"]
@@ -68,6 +114,8 @@ object CmsParser {
                 year = item.stringOrNull("vod_year"),
                 typeName = item.stringOrNull("type_name"),
                 remarks = item.stringOrNull("vod_remarks"),
+                area = item.stringOrNull("vod_area"),
+                language = item.stringOrNull("vod_lang"),
             )
         }
     }

@@ -4,7 +4,7 @@
 Implement the four user-prioritized modules: TV layout/navigation, mobile layout/playback/storage, WebDAV/Jellyfin/Emby libraries, and BYTERANGE download support. Subtitles/danmaku remain deferred.
 
 ## Next Step
-Four priority modules implemented and automatically verified. Next: physical TV/mobile/NAS acceptance; remaining family roadmap is not part of this batch.
+Run physical Android phone/TV acceptance for HLS offline, external-library browse/playback, source health, audio tracks, and remote focus. Release packaging remains intentionally out of scope.
 
 ## Current Phase
 Phases 10–13 complete; physical acceptance pending
@@ -78,6 +78,47 @@ Phases 10–13 complete; physical acceptance pending
 - [x] Parse explicit/implicit ranges and initialization maps
 - [x] Range requests, integrity checks, cache isolation and retries
 - [x] TS/fMP4 output and regression tests
+
+### Phase 14: Mobile persistence and recovery
+- [x] Load and persist data sources through Room
+- [x] Persist favorites, history, playback progress, settings, and download state
+- [x] Restore state after process restart and add migration coverage
+- **Status:** complete
+
+### Phase 15: Mobile playback and offline downloads
+- [x] Connect direct MP4/TS downloads with resumable partial files
+- [x] Connect completed files to the Media3 player through a local file URI
+- [x] Add persistent download URL/path metadata and Room migration coverage
+- [x] Add retry/backoff and available-space checks for direct-file downloads
+- [x] Add local media file playback and SRT/VTT subtitle loading
+- [x] Add swipe seek and automatic next-episode playback
+- [x] Connect WorkManager scheduling, foreground notifications, network constraints, and retry state
+- [x] Add unencrypted HLS playlist/segment packaging into a local MPEG-TS file
+- [ ] Add encrypted HLS/DASH offline packaging
+- [ ] Add retry, resume, storage-space, permission, and network recovery flows
+- **Status:** in_progress
+
+### Phase 16: Mobile home, search, and playback UX
+- [ ] Add recommendation/category data and poster grid
+- [x] Add search history shared by phone and TV
+- [x] Add result sorting and pagination
+- [x] Add source health probe with status and latency UI
+- [ ] Add playback gestures, auto-next, audio/subtitle tracks, and link refresh
+- **Status:** pending
+
+### Phase 17: Live, local media, and external libraries
+- [x] Add reusable M3U/IPTV playlist parser with metadata/group extraction and tests
+- [x] Wire M3U/IPTV playlists into source import, grouped live screen, and HLS playback
+- [x] Add local media picker and SRT/VTT subtitle loading
+- [x] Add WebDAV/Jellyfin/Emby configuration entry and shared settings UI
+- [x] Add WebDAV/Jellyfin/Emby browse/search/playback APIs
+- **Status:** pending
+
+### Phase 18: Device and release acceptance
+- [ ] Validate phone landscape and Android TV remote focus on physical/emulator devices
+- [ ] Validate offline, process restart, storage failure, and network recovery
+- [ ] Produce mobile feature matrix and known-limitations report
+- **Status:** in_progress
 - **Status:** complete
 
 ### Phase 11: TV experience

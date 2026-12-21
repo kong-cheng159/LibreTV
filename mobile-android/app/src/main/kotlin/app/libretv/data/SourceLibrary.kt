@@ -4,6 +4,7 @@ import app.libretv.source.DuplicateChoice
 import app.libretv.source.ImportPreview
 import app.libretv.source.VodDraft
 import app.libretv.source.redactUrl
+import app.libretv.source.CATVOD_SPIDER
 
 data class CommitResult(
     val sources: List<StoredSource>,
@@ -18,20 +19,32 @@ fun commitSources(
     allowCleartext: Set<String>,
 ): CommitResult {
     if (preview.fatal != null) return CommitResult(existing, false, preview.fatal)
-    val byUrl = existing.associateBy { it.apiUrl }
+    val byUrl = existing.associateBy { it.catalogIdentity }
     val updates = preview.duplicates.mapNotNull { draft ->
-        if ((choices[draft.apiUrl] ?: DuplicateChoice.SKIP) != DuplicateChoice.UPDATE) return@mapNotNull null
-        val current = byUrl[draft.apiUrl] ?: return@mapNotNull null
-        if (draft.cleartext && !current.allowCleartext && draft.apiUrl !in allowCleartext) return@mapNotNull null
+        if ((choices[draft.catalogIdentity] ?: DuplicateChoice.SKIP) != DuplicateChoice.UPDATE) return@mapNotNull null
+        val current = byUrl[draft.catalogIdentity] ?: return@mapNotNull null
+        if (draft.cleartext && !current.allowCleartext && draft.catalogIdentity !in allowCleartext) return@mapNotNull null
+        val pin = current.tvBox?.approvedSha256?.takeIf {
+            draft.protocol == CATVOD_SPIDER && current.catalogIdentity == draft.catalogIdentity &&
+                current.tvBox?.extension == draft.tvBox?.extension
+        }
         current.copy(
             name = draft.name,
+            protocol = draft.protocol,
             detailUrl = draft.detailUrl,
             isAdult = draft.isAdult,
-            allowCleartext = current.allowCleartext || (draft.cleartext && draft.apiUrl in allowCleartext),
+            allowCleartext = current.allowCleartext || (draft.cleartext && draft.catalogIdentity in allowCleartext),
+            enabled = current.enabled && (draft.protocol != CATVOD_SPIDER || pin != null),
+            tvBox = draft.tvBox?.copy(
+                approvedSha256 = pin,
+                selectedResolver = current.tvBox?.selectedResolver?.takeIf { chosen ->
+                    draft.tvBox.resolvers.any { it.endpoint == chosen }
+                },
+            ),
         )
     }
-    val inserts = (preview.accepted + preview.cleartextPending.filter { it.apiUrl in allowCleartext })
-        .filter { it.apiUrl !in byUrl }
+    val inserts = (preview.accepted + preview.cleartextPending.filter { it.catalogIdentity in allowCleartext })
+        .filter { it.catalogIdentity !in byUrl }
     if (updates.isEmpty() && inserts.isEmpty()) {
         val hint = when {
             preview.emptyConfig && preview.liveSkipped == 0 -> "这份配置里没有点播源"
@@ -44,7 +57,7 @@ fun commitSources(
     val ids = allocateIds(existing, inserts.size)
     val created = inserts.mapIndexed { index, draft -> draft.toStored(ids[index]) }
     val merged = existing.map { current -> updates.find { it.sourceId == current.sourceId } ?: current } + created
-    val held = preview.cleartextPending.count { it.apiUrl !in allowCleartext }
+    val held = preview.cleartextPending.count { it.catalogIdentity !in allowCleartext }
     val extra = if (held > 0) "，未允许 HTTP 的 $held 条未写入" else ""
     val live = if (preview.liveSkipped > 0) "，直播源跳过 ${preview.liveSkipped} 条" else ""
     return CommitResult(merged, true, "已写入 ${created.size} 条，更新 ${updates.size} 条$extra$live")
@@ -65,11 +78,13 @@ fun exportSourceList(sources: List<StoredSource>): String = buildString {
 private fun VodDraft.toStored(id: String) = StoredSource(
     sourceId = id,
     name = name,
+    protocol = protocol,
     apiUrl = apiUrl,
     detailUrl = detailUrl,
     isAdult = isAdult,
     allowCleartext = cleartext,
-    enabled = true,
+    enabled = protocol != CATVOD_SPIDER,
+    tvBox = tvBox,
 )
 
 private fun allocateIds(existing: List<StoredSource>, count: Int): List<String> {

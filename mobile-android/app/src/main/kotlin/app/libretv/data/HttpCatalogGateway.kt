@@ -12,6 +12,12 @@ class HttpCatalogGateway : CatalogGateway {
     override suspend fun search(source: StoredSource, query: String): SourceOutcome =
         client.search(source.name, source.sourceId, source.apiUrl, source.allowCleartext, query)
 
+    override suspend fun categories(source: StoredSource) =
+        client.categories(source.name, source.apiUrl, source.allowCleartext)
+
+    override suspend fun browse(source: StoredSource, categoryId: String?, page: Int, filters: Map<String, String>) =
+        client.browse(source.name, source.sourceId, source.apiUrl, source.allowCleartext, categoryId, page, filters)
+
     override suspend fun detail(source: StoredSource, vodId: String): DetailLoad =
         client.detail(source.name, source.apiUrl, source.detailUrl, source.allowCleartext, vodId)
 }

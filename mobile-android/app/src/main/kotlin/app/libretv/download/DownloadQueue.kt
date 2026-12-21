@@ -40,6 +40,8 @@ data class DownloadTask(
     val speedBps: Long?,
     val integrityVerified: Boolean,
     val failureReason: String?,
+    val mediaUrl: String? = null,
+    val localPath: String? = null,
 )
 
 data class NewDownload(
@@ -47,6 +49,7 @@ data class NewDownload(
     val seriesTitle: String,
     val episodeTitle: String,
     val bytesExpected: Long?,
+    val mediaUrl: String? = null,
 )
 
 data class DownloadQueueState(
@@ -98,6 +101,7 @@ fun submitAll(state: DownloadQueueState, items: List<NewDownload>, waitingForNet
             speedBps = null,
             integrityVerified = false,
             failureReason = null,
+            mediaUrl = item.mediaUrl,
         )
     }
     return SubmitReport(schedule(state.copy(tasks = state.tasks + created)), created.size, skipped)
@@ -146,7 +150,12 @@ fun recordProgress(state: DownloadQueueState, id: String, bytesDone: Long, nowMs
         } else {
             val samples = (task.samples + ByteSample(nowMs, bytesDone)).filter { nowMs - it.atMs <= SPEED_WINDOW_MS }
             val speed = if (task.status == TaskStatus.DOWNLOADING) speedBps(samples, nowMs) else null
-            task.copy(bytesDone = bytesDone.coerceAtLeast(0), samples = samples, speedBps = speed)
+            task.copy(
+                status = if (task.status == TaskStatus.QUEUED) TaskStatus.DOWNLOADING else task.status,
+                bytesDone = bytesDone.coerceAtLeast(0),
+                samples = samples,
+                speedBps = speed,
+            )
         }
     }
     return state.copy(tasks = tasks)
@@ -163,7 +172,7 @@ fun markProblem(state: DownloadQueueState, id: String, status: TaskStatus, reaso
     return schedule(state.copy(tasks = tasks))
 }
 
-fun markComplete(state: DownloadQueueState, id: String, verified: Boolean): DownloadQueueState {
+fun markComplete(state: DownloadQueueState, id: String, verified: Boolean, localPath: String? = null): DownloadQueueState {
     val tasks = state.tasks.map { task ->
         if (task.id != id) {
             task
@@ -176,7 +185,7 @@ fun markComplete(state: DownloadQueueState, id: String, verified: Boolean): Down
                 failureReason = "文件未完整提交",
             )
         } else {
-            task.copy(status = TaskStatus.COMPLETED, integrityVerified = true, speedBps = null, samples = emptyList(), failureReason = null)
+            task.copy(status = TaskStatus.COMPLETED, integrityVerified = true, speedBps = null, samples = emptyList(), failureReason = null, localPath = localPath ?: task.localPath)
         }
     }
     return schedule(state.copy(tasks = tasks))

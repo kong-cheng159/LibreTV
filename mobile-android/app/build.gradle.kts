@@ -66,6 +66,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
@@ -79,6 +80,10 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.datasource)
+    implementation(libs.media3.ui)
+    implementation(libs.coil.compose)
+    implementation(libs.work.runtime)
+    implementation(libs.core.ktx)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }

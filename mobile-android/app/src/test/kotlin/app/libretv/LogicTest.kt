@@ -343,10 +343,54 @@ class LogicTest {
     }
 
     @Test
+    fun playerLineSwitchKeepsEpisodeProgressAndPreferredQuality() {
+        val source = StoredSource("fixture", "示例源", apiUrl = base)
+        val start = initialState(FormFactor.PHONE).copy(sources = listOf(source))
+        val separator = "$" + "$" + "$"
+        val detail = CmsParser.parseDetail(
+            """{"list":[{"vod_id":"100","vod_name":"示例剧","vod_play_from":"线路甲${separator}线路乙","vod_play_url":"第1集${'$'}https://api.example.com/a1.mp4#第2集${'$'}https://api.example.com/a2.mp4${separator}第2集${'$'}https://api.example.com/b2.mp4#第1集${'$'}https://api.example.com/b1.mp4"}]}""",
+            base,
+        )
+        val opened = reduce(start, AppEvent.OpenHit(source.sourceId, "100", "示例剧")).state
+        val arrived = reduce(opened, AppEvent.DetailArrived(opened.detail!!.requestId, detail)).state
+        val playing = reduce(arrived, AppEvent.PlayEpisode(detail.lines.first().episodes[1].key)).state
+        val generation = playing.player!!.generation
+        val paused = reduce(playing, AppEvent.PlayerReady(generation, 120_000L)).state
+            .let { reduce(it, AppEvent.TracksReported(generation, listOf("720p"))).state }
+            .let { reduce(it, AppEvent.SelectQuality("720p")).state }
+            .let { reduce(it, AppEvent.TogglePlay).state }
+
+        val switched = reduce(paused, AppEvent.SwitchPlayerLine(detail.lines[1].key, 36_500L)).state
+        val player = switched.player!!
+        assertEquals("https://api.example.com/b2.mp4", player.request?.url)
+        assertEquals(36_500L, player.positionMs)
+        assertEquals("720p", player.qualityId)
+        assertTrue(player.generation > generation)
+        assertEquals(app.libretv.playback.PlayPhase.PAUSED,
+            reduce(switched, AppEvent.PlayerReady(player.generation, 90_000L)).state.player?.phase)
+    }
+
+    @Test
     fun exportOmitsSecrets() {
         val text = exportSourceList(listOf(source("src-1", "https://vod.example.com/vod?token=abc&q=1")))
         assertTrue(text.contains("token=<redacted>"))
         assertFalse(text.contains("abc"))
+    }
+
+    @Test
+    fun importsDirectTvBoxSitesAndSkipsSpiderEntries() {
+        val preview = previewImport(
+            """
+            {"sites":[
+              {"key":"cms","name":"直连站","type":1,"api":"https://vod.example.com/api.php/provide/vod"},
+              {"key":"spider","name":"Spider站","type":3,"api":"csp_demo"}
+            ],"lives":[{"name":"直播","url":"https://live.example.com/tv.m3u"}]}
+            """.trimIndent(),
+            emptySet(),
+        )
+        assertEquals(1, preview.accepted.size)
+        assertEquals("直连站", preview.accepted.single().name)
+        assertEquals(1, preview.liveSkipped)
     }
 
     private fun source(id: String, url: String) = StoredSource(sourceId = id, name = id, apiUrl = normalizeApiUrl(url)!!.url)

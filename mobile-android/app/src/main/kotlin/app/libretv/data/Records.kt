@@ -1,5 +1,8 @@
 package app.libretv.data
 
+import app.libretv.source.TvBoxSource
+import app.libretv.source.catalogSourceIdentity
+
 data class StoredSource(
     val sourceId: String,
     val name: String,
@@ -9,7 +12,10 @@ data class StoredSource(
     val detailUrl: String? = null,
     val allowCleartext: Boolean = false,
     val isAdult: Boolean = false,
-)
+    val tvBox: TvBoxSource? = null,
+) {
+    val catalogIdentity: String get() = catalogSourceIdentity(protocol, apiUrl, tvBox)
+}
 
 data class WatchRecord(
     val sourceId: String,

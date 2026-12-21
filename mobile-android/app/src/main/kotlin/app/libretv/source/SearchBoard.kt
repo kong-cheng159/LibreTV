@@ -9,6 +9,8 @@ data class SourceHit(
     val year: String?,
     val typeName: String?,
     val remarks: String?,
+    val area: String? = null,
+    val language: String? = null,
 )
 
 data class SourceOutcome(
@@ -16,6 +18,8 @@ data class SourceOutcome(
     val sourceName: String,
     val hits: List<SourceHit>,
     val failure: ClassifiedFailure?,
+    val pageCount: Int? = null,
+    val catalogFilters: List<CatalogFilter> = emptyList(),
 )
 
 enum class SearchPhase {

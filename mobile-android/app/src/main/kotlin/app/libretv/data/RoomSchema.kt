@@ -23,6 +23,7 @@ data class SourceEntity(
     val detailUrl: String?,
     val allowCleartext: Boolean,
     val isAdult: Boolean,
+    val tvBoxJson: String? = null,
 )
 
 @Entity(tableName = "progress")
@@ -81,6 +82,8 @@ data class DownloadEntity(
     val bytesExpected: Long?,
     val integrityVerified: Boolean,
     val failureReason: String?,
+    val mediaUrl: String?,
+    val localPath: String?,
 )
 
 @Dao
@@ -88,7 +91,7 @@ interface SourceDao {
     @Query("SELECT * FROM sources ORDER BY name")
     suspend fun all(): List<SourceEntity>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: SourceEntity)
 
     @Update
@@ -96,6 +99,9 @@ interface SourceDao {
 
     @Query("DELETE FROM sources WHERE sourceId = :sourceId")
     suspend fun delete(sourceId: String)
+
+    @Query("DELETE FROM sources")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -117,6 +123,9 @@ interface FavoriteDao {
 
     @Query("DELETE FROM favorites WHERE favoriteKey = :key")
     suspend fun delete(key: String)
+
+    @Query("DELETE FROM favorites")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -126,6 +135,9 @@ interface HistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: HistoryEntity)
+
+    @Query("DELETE FROM history")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -138,6 +150,9 @@ interface DownloadDao {
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM downloads")
+    suspend fun deleteAll()
 }
 
 @Database(
@@ -148,7 +163,7 @@ interface DownloadDao {
         HistoryEntity::class,
         DownloadEntity::class,
     ],
-    version = 1,
+    version = 3,
     exportSchema = true,
 )
 abstract class LibreDatabase : RoomDatabase() {
@@ -160,4 +175,15 @@ abstract class LibreDatabase : RoomDatabase() {
 }
 
 fun openDatabase(context: Context): LibreDatabase =
-    Room.databaseBuilder(context, LibreDatabase::class.java, "libretv.db").build()
+    Room.databaseBuilder(context, LibreDatabase::class.java, "libretv.db")
+        .addMigrations(
+            androidx.room.migration.Migration(1, 2) { database ->
+                database.execSQL("ALTER TABLE downloads ADD COLUMN mediaUrl TEXT")
+                database.execSQL("ALTER TABLE downloads ADD COLUMN localPath TEXT")
+            },
+            androidx.room.migration.Migration(2, 3) { database ->
+                database.execSQL("ALTER TABLE sources ADD COLUMN tvBoxJson TEXT")
+            },
+        )
+        .fallbackToDestructiveMigrationOnDowngrade()
+        .build()
