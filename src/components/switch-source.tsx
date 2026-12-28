@@ -9,7 +9,7 @@ import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem, VideoDetail } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { matchEpisodeIndex } from '@/lib/cms-parser';
-import { useAppStore, resolveSource } from '@/lib/store';
+import { useAppStore, resolveSource, isInDisabledSubscription } from '@/lib/store';
 import { qualityKey, qualityLabel } from '@/lib/quality';
 import { useToast } from './toast';
 import { Icon } from './icon';
@@ -49,23 +49,32 @@ const switchResultCache = new Map<
 
 const cacheKeyFor = (title: string) => title.trim().toLowerCase();
 
+function sourceScore(candidate: Candidate, health = useAppStore.getState().sourceHealth) {
+  const entry = health[candidate.source.key];
+  if (!candidate.ok || entry?.permanent || (entry?.disabledUntil ?? 0) > Date.now()) return 0;
+  const penalty = Math.min(50, (candidate.ms ?? 5000) / 100) + (entry?.failStreak ?? 0) * 15;
+  return Math.max(1, Math.round(100 - penalty));
+}
+
 /** 供播放失败自动换源：取缓存里下一个可用且非当前的候选 */
 export function peekNextSwitchCandidate(
   title: string,
   currentSourceKey: string,
-  currentVodId: string
+  currentVodId: string,
+  excluded = new Set<string>()
 ): Candidate | null {
   const cached = switchResultCache.get(cacheKeyFor(title));
-  if (!cached) return null;
+  const state = useAppStore.getState();
+  if (!cached || cached.yellowFilter !== state.yellowFilter) return null;
   const sorted = [...cached.candidates].sort((a, b) => {
-    const msA = a.ok ? a.ms ?? 99_999 : 99_999;
-    const msB = b.ok ? b.ms ?? 99_999 : 99_999;
-    return msA - msB;
+    return sourceScore(b) - sourceScore(a);
   });
   return (
     sorted.find(
       (c) =>
-        c.ok &&
+        sourceScore(c) > 0 && !excluded.has(c.source.key) &&
+        state.selectedKeys.includes(c.source.key) && resolveSource(state, c.source.key)?.url === c.source.url &&
+        !isInDisabledSubscription(state, c.source.key) && c.result.name.trim() === title.trim() &&
         !!c.episodes &&
         !!c.detail?.episodes?.length &&
         !isCurrentCandidate(c, currentSourceKey, currentVodId)
@@ -79,6 +88,7 @@ export function prepareSwitchNavigation(
   opts: {
     currentTitle: string;
     currentIndex: number;
+    position?: number;
     currentEpisodeTitle?: string;
     queryClient: { setQueryData: (key: unknown[], data: unknown) => void };
   }
@@ -100,6 +110,7 @@ export function prepareSwitchNavigation(
     index: targetIndex,
     title: opts.currentTitle,
     episodeUrl,
+    position: opts.position,
     sourceUrl: c.source.url,
     detail: c.source.detail,
   });
@@ -117,6 +128,7 @@ export function SwitchSourcePanel({
   currentVodId,
   currentIndex,
   currentEpisodeTitle,
+  getPosition,
   variant = 'inline',
   onClose,
   className,
@@ -127,6 +139,7 @@ export function SwitchSourcePanel({
   currentIndex: number;
   /** 当前集标题：换源时优先按名对齐 */
   currentEpisodeTitle?: string;
+  getPosition?: () => number;
   variant?: 'inline' | 'modal';
   onClose?: () => void;
   className?: string;
@@ -280,10 +293,8 @@ export function SwitchSourcePanel({
     const aCurrent = isCurrentCandidate(a, currentSourceKey, currentVodId);
     const bCurrent = isCurrentCandidate(b, currentSourceKey, currentVodId);
     if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
-    const msA = a.ok ? a.ms ?? 99_999 : 99_999;
-    const msB = b.ok ? b.ms ?? 99_999 : 99_999;
-    return msA - msB;
-  }), [candidates, currentSourceKey, currentVodId]);
+    return sourceScore(b, store.sourceHealth) - sourceScore(a, store.sourceHealth);
+  }), [candidates, currentSourceKey, currentVodId, store.sourceHealth]);
 
   /**
    * 面板展示的源：优先用户点过的那个；还没点过时先落到「第一个可切换的源」——
@@ -376,6 +387,7 @@ export function SwitchSourcePanel({
     const href = prepareSwitchNavigation(c, {
       currentTitle,
       currentIndex,
+      position: getPosition?.(),
       currentEpisodeTitle: currentEpisodeTitle || fromCacheTitle,
       queryClient,
     });
@@ -509,7 +521,7 @@ export function SwitchSourcePanel({
                             'w-1.5 h-1.5 rounded-full shrink-0',
                             (c.ms ?? 0) > 2000 ? 'bg-warning-solid' : 'bg-success-solid'
                           )}
-                          title={`${c.ms}ms`}
+                          title={`质量评分 ${sourceScore(c)} / 100 · ${c.ms}ms`}
                         />
                       ) : (
                         <span className="text-[10px] text-danger">失败</span>
@@ -569,7 +581,7 @@ export function SwitchSourcePanel({
                             !c.ok ? 'text-danger' : (c.ms ?? 0) > 2000 ? 'text-warning' : 'text-success'
                           )}
                         >
-                          {c.ok ? `${c.ms}ms` : '不可用'}
+                          {c.ok ? `${sourceScore(c)} 分 · ${c.ms}ms` : '不可用'}
                         </div>
                       </div>
                       <div className="rounded-md bg-chip px-2 py-1.5">

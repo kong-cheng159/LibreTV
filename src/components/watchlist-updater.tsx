@@ -13,7 +13,11 @@ export function WatchlistUpdater() {
     const refresh = () => { if (document.visibilityState === 'visible') void refreshWatchlistUpdates().catch(() => {}); };
     refresh();
     document.addEventListener('visibilitychange', refresh);
-    return () => document.removeEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 15 * 60_000);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [verified, privacyMode, sourceVersion]);
   return null;
 }

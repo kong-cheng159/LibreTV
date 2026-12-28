@@ -8,6 +8,8 @@ import { WatchlistSection } from '@/components/watchlist-section';
 import { RecommendSection } from '@/components/douban-section';
 import { VideoCard } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
+import { qualityKey, qualityLabel } from '@/lib/quality';
+import type { QualityEntry } from '@/lib/types';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
@@ -52,6 +54,12 @@ function readHistoryEpisodeIndex(id: string, timeoutMs = 250): Promise<number> {
   });
 }
 
+const facets = ['year', 'area', 'typeName', 'quality'] as const;
+type Facet = typeof facets[number];
+const facetValue = (item: SearchResultItem, key: Facet, qualities: Record<string, QualityEntry>) => key === 'quality'
+    ? qualityLabel(qualities[qualityKey(item.sourceKey, item.vodId)]?.height) ?? item.remarks?.match(/2160p|1080p|720p|480p|4k|8k/i)?.[0].toUpperCase() ?? ''
+    : String(item[key] ?? '').trim();
+
 export default function HomePage() {
   return (
     <Suspense>
@@ -80,7 +88,7 @@ function HomeContent() {
 
   // URL 驱动搜索：?s= 变化时回填输入框
   useEffect(() => {
-    if (urlQuery) setInput(urlQuery);
+    setInput(urlQuery);
   }, [urlQuery]);
 
   // 源名回显：失败/停用提示里显示友好名称而非裸 key
@@ -126,6 +134,7 @@ function HomeContent() {
         signal,
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
+          if (signal.aborted) return;
           setStreamedOutcomes((prev) => [...prev, outcome]);
           for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
             toast(
@@ -157,13 +166,17 @@ function HomeContent() {
       toast('请先在设置中添加并勾选点播源', 'warning');
       return;
     }
-    router.push(`/?s=${encodeURIComponent(query)}`, { scroll: false });
+    searchHistory.close();
+    if (query === urlQuery) {
+      if (!searchQuery.isFetching) void searchQuery.refetch();
+    } else {
+      router.push(`/?s=${encodeURIComponent(query)}`, { scroll: false });
+    }
     searchHistory.record(query);
   };
 
   const pickHistory = (text: string) => {
     setInput(text);
-    searchHistory.close();
     runSearch(text);
   };
 
@@ -182,10 +195,37 @@ function HomeContent() {
     streamedOutcomes
       .filter((o) => !o.ok)
       .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
-  // 分批渲染：新一次搜索时重置回首批
+  const sourceOptions = useMemo(() => {
+    const options = new Map<string, { name: string; count: number }>();
+    for (const item of list) {
+      const existing = options.get(item.sourceKey);
+      if (existing) existing.count++;
+      else options.set(item.sourceKey, { name: item.sourceName, count: 1 });
+    }
+    return options;
+  }, [list]);
+  const requestedSource = searchParams.get('source') || '';
+  const resultSource = sourceOptions.has(requestedSource) ? requestedSource : '';
+  const sortByYear = searchParams.get('sort') === 'year';
+  const qualityMap = useAppStore(s => s.qualityMap);
+  const facetQuery = searchParams.toString();
+  const updateResults = (key: 'source' | 'sort' | Facet, value: string) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (value) params.set(key, value);
+    else params.delete(key);
+    window.history.replaceState(null, '', `?${params}`);
+  };
+  const filteredList = useMemo(() => {
+    const params = new URLSearchParams(facetQuery);
+    const items = list.filter(item => (!resultSource || item.sourceKey === resultSource)
+      && facets.every(key => !params.get(key) || facetValue(item, key, qualityMap) === params.get(key)));
+    if (!sortByYear) return items;
+    const year = (item: SearchResultItem) => Number(item.year?.match(/\d{4}/)?.[0] ?? 0);
+    return [...items].sort((a, b) => year(b) - year(a));
+  }, [list, resultSource, sortByYear, facetQuery, qualityMap]);
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleList = useMemo(() => list.slice(0, visibleCount), [list, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [urlQuery]);
+  const visibleList = filteredList.slice(0, visibleCount);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [facetQuery]);
 
   /** 点击结果：短超时读历史集数后立刻进播放页（不阻塞在 IndexedDB 上） */
   const openPlay = (item: SearchResultItem) => {
@@ -242,6 +282,9 @@ function HomeContent() {
 
           <div
             ref={searchHistory.containerRef}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) searchHistory.close();
+            }}
             className="relative w-full max-w-[640px] animate-reveal-up reveal-delay-1"
           >
             <form
@@ -337,8 +380,8 @@ function HomeContent() {
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin">
             <div className="shell pb-16 sm:pb-20">
               <section aria-label="搜索结果" className="mb-10">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-sm text-muted">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                  <h2 className="text-sm text-muted break-all">
                     “<span className="text-content">{urlQuery}</span>” 的搜索结果
                     {isSearching ? (
                       <span className="text-faint">
@@ -347,13 +390,60 @@ function HomeContent() {
                     ) : (
                       searchQuery.data && (
                         <span className="text-faint">
-                          （{list.length} 条结果{failures.length > 0 && `，${failures.length} 个源失败`}）
+                          （{filteredList.length !== list.length && `${filteredList.length} / `}{list.length} 条结果{failures.length > 0 && `，${failures.length} 个源失败`}）
                         </span>
                       )
                     )}
                   </h2>
+                  {selectedSources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      {facets.map((key, index) => {
+                        const values = [...new Set(list.map(item => facetValue(item, key, qualityMap)).filter(Boolean))].sort();
+                        const current = searchParams.get(key) || '';
+                        if (!values.length && !current) return null;
+                        const label = ['年份', '地区', '类型', '清晰度'][index];
+                        return <select key={key} aria-label={label} value={current} className="max-w-36 rounded-lg bg-surface-raised border border-line px-2 py-1.5"
+                          onChange={e => updateResults(key, e.target.value)}>
+                          <option value="">全部{label}</option>
+                          {current && !values.includes(current) && <option>{current}</option>}
+                          {values.map(value => <option key={value}>{value}</option>)}
+                        </select>;
+                      })}
+                      {sourceOptions.size > 1 && (
+                        <select
+                          aria-label="按点播源筛选"
+                          className="max-w-[min(48vw,16rem)] rounded-lg bg-surface-raised border border-line text-content px-2 py-1.5"
+                          value={resultSource}
+                          onChange={(e) => updateResults('source', e.target.value)}
+                        >
+                          <option value="">全部来源（{sourceOptions.size}）</option>
+                          {Array.from(sourceOptions, ([key, option]) => (
+                            <option key={key} value={key}>{option.name}（{option.count}）</option>
+                          ))}
+                        </select>
+                      )}
+                      {list.length > 1 && (
+                        <select
+                          aria-label="搜索结果排序"
+                          className="rounded-lg bg-surface-raised border border-line text-content px-2 py-1.5"
+                          value={sortByYear ? 'year' : ''}
+                          onChange={(e) => updateResults('sort', e.target.value)}
+                        >
+                          <option value="">默认排序</option>
+                          <option value="year">年份从新到旧</option>
+                        </select>
+                      )}
+                      <button type="button" className="btn-ghost btn-sm" disabled={searchQuery.isFetching}
+                        onClick={() => void searchQuery.refetch()}>
+                        {searchQuery.isFetching ? '搜索中…' : searchQuery.isError || failures.length ? '重新搜索' : '刷新'}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
+                {searchQuery.isError && list.length > 0 && (
+                  <p role="alert" className="mb-3 text-sm text-warning">刷新失败，当前显示上次的搜索结果。</p>
+                )}
                 {failures.length > 0 && (
                   <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
                     <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
@@ -385,6 +475,7 @@ function HomeContent() {
                 ) : list.length > 0 ? (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                      {!filteredList.length && <p className="text-muted">当前筛选条件下没有结果</p>}
                       {visibleList.map((item) => (
                         <VideoCard
                           key={`${item.sourceKey}_${item.vodId}`}
@@ -394,19 +485,26 @@ function HomeContent() {
                         />
                       ))}
                     </div>
-                    {list.length > visibleCount && (
+                    {filteredList.length > visibleCount && (
                       <div className="flex justify-center mt-4">
                         <button
                           className="btn-ghost btn-sm"
                           onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
                         >
-                          加载更多（还有 {list.length - visibleCount} 条）
+                          加载更多（还有 {filteredList.length - visibleCount} 条）
                         </button>
                       </div>
                     )}
                   </>
                 ) : isSearching ? (
                   <ResultsSkeleton />
+                ) : searchQuery.isError || failures.length >= selectedSources.length ? (
+                  <EmptyState
+                    icon="search"
+                    title="搜索失败"
+                    description="请检查网络或点播源，然后点击重新搜索"
+                    className="!py-16"
+                  />
                 ) : (
                   <EmptyState
                     icon="search"

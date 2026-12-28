@@ -280,6 +280,18 @@ export function PlayerShell({
     input.click();
   };
 
+  useEffect(() => {
+    if (!bufferingLong) return;
+    const video = artRef.current?.video;
+    if (!video) return;
+    const position = video.currentTime;
+    const timer = window.setTimeout(() => {
+      if (!video.paused && !video.seeking && !video.ended && video.currentTime - position < 1)
+        propsRef.current.onRequestSwitchSource?.('持续卡顿');
+    }, 16000);
+    return () => window.clearTimeout(timer);
+  }, [bufferingLong, url]);
+
   const clearBuffering = () => {
     setBuffering(false);
     setBufferingLong(false);
@@ -1307,15 +1319,18 @@ export function PlayerShell({
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime, 0);
     });
     art.on('video:waiting', () => {
       // 卡顿：预取临时让出带宽给播放；起播占位阶段不叠缓冲条
       getVideoPrefetcher().setThrottled(true);
+      getNextEpisodePrefetcher().setThrottled(true);
       if (playbackStartedRef.current) markBuffering();
     });
     art.on('video:playing', () => {
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
     });
     art.on('video:ended', () => {
       if (sleepUntilEndRef.current) {

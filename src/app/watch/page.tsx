@@ -206,15 +206,22 @@ function WatchContent() {
     [router, searchParams, episodes, directUrl]
   );
 
+  const info = detailQuery.data?.videoInfo;
+  const sharedProgressId = info?.title && info.year
+    ? JSON.stringify([info.title.trim(), info.year, info.director ?? '', detailQuery.data?.episodeTitles?.[currentIndex] || currentIndex])
+    : '';
   // 进度恢复优先级：URL position 参数 > IndexedDB 记录
   const getRestorePosition = useCallback(async () => {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) return urlPos;
     if (store.privacyMode) return 0;
     if (!vodId) return 0;
-    const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
+    const keys = [progressKeyOf(sourceKey, vodId, currentIndex)];
+    if (sharedProgressId) keys.push(progressKeyOf('@shared', sharedProgressId, 0));
+    const entries = await db.progress.bulkGet(keys);
+    const entry = entries.filter(Boolean).sort((a, b) => b!.updatedAt - a!.updatedAt)[0];
     return entry?.position ?? 0;
-  }, [searchParams, store.privacyMode, sourceKey, vodId, currentIndex]);
+  }, [searchParams, store.privacyMode, sourceKey, vodId, currentIndex, sharedProgressId]);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
@@ -242,11 +249,12 @@ function WatchContent() {
     (position: number, duration: number) => {
       if (store.privacyMode) return;
       if (vodId) {
+        if (sharedProgressId) saveProgress('@shared', sharedProgressId, 0, position, duration).catch(() => {});
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
       }
     },
-    [store.privacyMode, sourceKey, vodId, currentIndex, currentUrl]
+    [store.privacyMode, sourceKey, vodId, currentIndex, currentUrl, sharedProgressId]
   );
 
   // 连播倒计时：可取消；卸载时清掉，避免离开后仍跳集
@@ -266,6 +274,7 @@ function WatchContent() {
 
   const handleEnded = useCallback(() => {
     if (!store.privacyMode && vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    if (!store.privacyMode && sharedProgressId) clearProgress('@shared', sharedProgressId, 0).catch(() => {});
     if (!store.autoplayNext || currentIndex >= episodes.length - 1) return;
     clearCountdown();
     setNextCountdown(5);
@@ -284,11 +293,14 @@ function WatchContent() {
         return prev - 1;
       });
     }, 1000);
-  }, [store.autoplayNext, store.privacyMode, currentIndex, episodes.length, goEpisode, sourceKey, vodId, clearCountdown]);
+  }, [store.autoplayNext, store.privacyMode, currentIndex, episodes.length, goEpisode, sourceKey, vodId, clearCountdown, sharedProgressId]);
 
+  const attemptedSources = useRef(new Set<string>());
+  useEffect(() => { attemptedSources.current.clear(); }, [videoTitle, currentIndex]);
   const tryAutoSwitchSource = useCallback(() => {
     focusSwitchPanel();
-    const next = peekNextSwitchCandidate(videoTitle, sourceKey, vodId);
+    attemptedSources.current.add(sourceKey);
+    const next = peekNextSwitchCandidate(videoTitle, sourceKey, vodId, attemptedSources.current);
     if (!next) {
       toast('没有其它可用源，请手动选择', 'warning');
       return;
@@ -296,6 +308,7 @@ function WatchContent() {
     const href = prepareSwitchNavigation(next, {
       currentTitle: videoTitle,
       currentIndex,
+      position: playerApiRef.current?.getCurrentTime(),
       currentEpisodeTitle: detailQuery.data?.episodeTitles?.[currentIndex],
       queryClient,
     });
@@ -636,6 +649,7 @@ function WatchContent() {
             {verified && videoTitle && (
               <div ref={switchPanelRef} className="min-w-0 max-w-full">
                 <SwitchSourcePanel
+                  getPosition={() => playerApiRef.current?.getCurrentTime() ?? 0}
                   currentTitle={videoTitle}
                   currentSourceKey={sourceKey}
                   currentVodId={vodId}

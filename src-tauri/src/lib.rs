@@ -123,7 +123,30 @@ pub fn run() {
                     report_error(&handle, &err);
                 }
             });
-            let _ = window;
+            let show = tauri::menu::MenuItem::with_id(app, "show", "显示 LibreTV", true, None::<&str>)?;
+            let quit = tauri::menu::MenuItem::with_id(app, "quit", "退出 LibreTV", true, None::<&str>)?;
+            let menu = tauri::menu::Menu::with_items(app, &[&show, &quit])?;
+            let mut tray = tauri::tray::TrayIconBuilder::new().menu(&menu).tooltip("LibreTV");
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.on_menu_event(|app, event| match event.id().as_ref() {
+                "show" => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }).build(app)?;
+            let background_window = window.clone();
+            window.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if background_window.hide().is_ok() { api.prevent_close(); }
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())

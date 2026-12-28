@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { Icon } from './icon';
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 export function PageSearchBar({ className }: { className?: string }) {
   const router = useRouter();
   const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
   const searchHistory = useSearchHistory(query);
 
   const submitSearch = (text: string) => {
@@ -28,7 +29,9 @@ export function PageSearchBar({ className }: { className?: string }) {
         submitSearch(query);
       }}
     >
-      <div ref={searchHistory.containerRef} className="relative">
+      <div ref={searchHistory.containerRef} className="relative" onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) searchHistory.close();
+      }}>
         <div
           className={cn(
             'search-shell flex items-center gap-2 p-1.5',
@@ -39,6 +42,7 @@ export function PageSearchBar({ className }: { className?: string }) {
             <Icon name="search" className="w-4 h-4" />
           </div>
           <input
+            ref={inputRef}
             className="w-full bg-transparent border-none outline-none text-sm text-content placeholder:text-faint py-2 px-1"
             aria-label="搜索影片"
             placeholder="搜索影片..."
@@ -56,8 +60,21 @@ export function PageSearchBar({ className }: { className?: string }) {
             role="combobox"
             aria-expanded={searchHistory.visible}
             aria-controls="page-search-history"
+            aria-activedescendant={searchHistory.visible && searchHistory.matches[searchHistory.activeIndex]
+              ? `page-search-history-${searchHistory.activeIndex}` : undefined}
             aria-autocomplete="list"
           />
+          {query && (
+            <button type="button" aria-label="清空搜索词" title="清空搜索词"
+              className="shrink-0 p-1.5 rounded-full text-muted hover:text-content hover:bg-hover"
+              onClick={() => {
+                setQuery('');
+                searchHistory.resetActive();
+                inputRef.current?.focus();
+              }}>
+              <Icon name="close" className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button type="submit" className="btn-gradient text-[13px] font-medium px-4 py-2 rounded-[10px] shrink-0">
             搜索
           </button>

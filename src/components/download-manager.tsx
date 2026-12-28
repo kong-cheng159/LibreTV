@@ -25,6 +25,7 @@ const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
 
 export interface AddDownloadPayload {
+  onQueued?: (error?: Error) => void;
   url: string;
   title: string;
   videoTitle?: string;
@@ -251,12 +252,13 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
         const existingTasks = await db.downloads.toArray();
         const duplicate = existingTasks.find((task) => task.url === detail.url && task.format === format && (task.status === 'waiting' || task.status === 'downloading' || task.status === 'paused'));
         if (duplicate) {
+          detail.onQueued?.();
           toast(`《${detail.title}》已在下载队列中`, 'info');
           return;
         }
         const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         try { await createTargetOnce(id, `${detail.videoTitle ? `${detail.videoTitle}\\` : ''}${detail.title}.${format.toLowerCase()}`); }
-        catch (error) { toast(String(error), 'error'); return; }
+        catch (error) { detail.onQueued?.(new Error(String(error))); toast(String(error), 'error'); return; }
         const entry: DownloadTaskEntry = {
           id, url: detail.url, title: detail.title, videoTitle: detail.videoTitle, cover: detail.cover,
           sourceKey: detail.sourceKey, vodId: detail.vodId, episodeIndex: detail.episodeIndex,
@@ -264,9 +266,10 @@ export function DownloadManager({ isOpen, onClose, portalTarget = null }: { isOp
           status: 'waiting', finished: 0, total: 0, errorNum: 0, createdAt: Date.now(), updatedAt: Date.now(),
         };
         await db.downloads.put(entry);
+        detail.onQueued?.();
         refresh(); scheduleNextRef.current();
         toast(`《${detail.title}》已加入下载队列`, 'success');
-      })();
+      })().catch(error => { detail.onQueued?.(new Error(String(error))); toast(String(error), 'error'); });
     };
     window.addEventListener(ADD_TASK_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TASK_EVENT, onAdd);

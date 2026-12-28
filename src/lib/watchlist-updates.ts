@@ -19,7 +19,7 @@ interface WatchlistApi {
   detail(id: string, source: SourceConfig, signal?: AbortSignal): Promise<VideoDetail>;
   search(title: string, sources: SourceConfig[], filterAdult: boolean, opts?: { signal?: AbortSignal }): Promise<SearchResponse>;
 }
-export interface WatchlistObservation { count: number; source: SourceConfig; vodId: string }
+export interface WatchlistObservation { detail: VideoDetail; count: number; source: SourceConfig; vodId: string }
 
 /** 先查询最近成功源；失败时只对已启用源作精确同名查询。 */
 export async function checkWatchlistEntry(entry: WatchlistEntry, sources: SourceConfig[], api: WatchlistApi, filterAdult: boolean, signal: AbortSignal): Promise<WatchlistObservation> {
@@ -29,7 +29,7 @@ export async function checkWatchlistEntry(entry: WatchlistEntry, sources: Source
   if (preferred) {
     try {
       const detail = await api.detail(id, preferred, signal);
-      if (detail.episodes.length) return { count: detail.episodes.length, source: preferred, vodId: id };
+      if (detail.episodes.length) return { detail, count: detail.episodes.length, source: preferred, vodId: id };
     } catch (error) { if (signal.aborted) throw error; }
   }
   if (signal.aborted) throw new DOMException('检查已取消', 'AbortError');
@@ -44,5 +44,5 @@ export async function checkWatchlistEntry(entry: WatchlistEntry, sources: Source
   if (!source) throw new Error('来源已移除');
   const detail = await api.detail(candidate.vodId, source, signal);
   if (!detail.episodes.length) throw new Error('来源未返回可播放剧集');
-  return { count: detail.episodes.length, source, vodId: candidate.vodId };
+  return { detail, count: detail.episodes.length, source, vodId: candidate.vodId };
 }

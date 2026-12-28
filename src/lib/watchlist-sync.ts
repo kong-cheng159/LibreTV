@@ -1,4 +1,6 @@
 'use client';
+import { enqueueDownload } from '@/components/download-manager';
+import { readDeviceCapabilities } from './device-capabilities';
 import { api } from './client-api';
 import { isInDisabledSubscription, isSourceDisabled, useAppStore } from './store';
 import { checkWatchlistEntry, observeWatchlist, WATCHLIST_CHECK_INTERVAL } from './watchlist-updates';
@@ -28,6 +30,22 @@ async function run(force: boolean) {
       const now = Date.now();
       try {
         const result = await checkWatchlistEntry(entry, sources, api, snapshot.yellowFilter, AbortSignal.timeout(20_000));
+        const latest = useAppStore.getState();
+        const current = latest.watchlist.find(w => w.id === entry.id && w.addedAt === entry.addedAt);
+        if (readDeviceCapabilities().platform === 'windows' && !latest.privacyMode && current?.autoDownload && current.totalEpisodes
+          && (current.lastCheckedAt ?? 0) <= now) {
+          for (let i = current.totalEpisodes; i < result.count; i++) {
+            await new Promise<void>((resolve, reject) => {
+              const timeout = window.setTimeout(() => reject(new Error('下载队列未响应')), 30000);
+              enqueueDownload({ onQueued: error => {
+                window.clearTimeout(timeout);
+                if (error) reject(error); else resolve();
+              }, url: result.detail.episodes[i], title: current.title + ' 第' + (i + 1) + '集',
+              videoTitle: current.title, sourceKey: result.source.key, vodId: result.vodId, episodeIndex: i,
+              episodeTitle: result.detail.episodeTitles?.[i], totalEpisodes: result.count, format: 'MP4' });
+            });
+          }
+        }
         useAppStore.setState((state) => state.privacyMode ? {} : ({ watchlist: state.watchlist.map((current) => current.id !== entry.id || current.addedAt !== entry.addedAt || (current.lastCheckedAt ?? 0) > now ? current : {
           ...observeWatchlist(current, result.count, now),
           lastSuccessfulSourceKey: result.source.key, lastSuccessfulSourceUrl: result.source.url, lastSuccessfulVodId: result.vodId,

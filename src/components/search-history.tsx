@@ -34,13 +34,17 @@ export function useSearchHistory(input: string) {
   }, [history.data, input]);
 
   // 唯一命中项与输入内容完全一致时不展开：否则会盖住用户刚敲进去的内容
-  const visible = open && matches.length > 0 && !(matches.length === 1 && matches[0].text === input.trim());
+  const hasSuggestions = matches.length > 0 && !(matches.length === 1 && matches[0].text === input.trim());
+  const visible = open && hasSuggestions;
 
   // 点按下拉之外的任意位置收起
   useEffect(() => {
     if (!visible) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) setOpen(false);
+      if (!containerRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
@@ -87,18 +91,26 @@ export function useSearchHistory(input: string) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>, onPick: (text: string) => void) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'Escape') {
       close();
       return;
     }
-    if (!visible) return;
+    if (!visible) {
+      if (e.key === 'ArrowDown' && hasSuggestions) {
+        e.preventDefault();
+        setOpen(true);
+        setActiveIndex(0);
+      }
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveIndex((i) => (i + 1) % matches.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((i) => (i <= 0 ? matches.length - 1 : i - 1));
-    } else if (e.key === 'Enter' && activeIndex >= 0) {
+    } else if (e.key === 'Enter' && matches[activeIndex]) {
       // 有高亮项时 Enter 采用该条历史，不再提交输入框原文
       e.preventDefault();
       onPick(matches[activeIndex].text);
@@ -117,7 +129,10 @@ export function useSearchHistory(input: string) {
     onFocus,
     onKeyDown,
     /** 输入变化时清掉键盘高亮，避免指向已过滤掉的项 */
-    resetActive: () => setActiveIndex(-1),
+    resetActive: () => {
+      setActiveIndex(-1);
+      setOpen(true);
+    },
   };
 }
 
@@ -145,6 +160,17 @@ export function SearchHistoryDropdown({
   onRemove: (text: string) => void;
   onClearAll: () => void;
 }) {
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    const option = list?.children[activeIndex];
+    if (!list || !option) return;
+    const bounds = list.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+    else if (row.top < bounds.top) list.scrollTop -= bounds.top - row.top;
+  }, [activeIndex]);
+
   return (
     <div
       className={cn(
@@ -166,6 +192,7 @@ export function SearchHistoryDropdown({
         </button>
       </div>
       <ul
+        ref={listRef}
         id={id}
         role="listbox"
         aria-label="最近搜索"

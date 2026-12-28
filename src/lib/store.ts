@@ -137,6 +137,7 @@ export interface WatchlistEntry {
   sourceUrl?: string;
   totalEpisodes?: number;
   addedAt: number;
+  autoDownload?: boolean;
   lastReadEpisodeCount?: number;
   lastCheckedAt?: number;
   updatedAt?: number;

@@ -8,6 +8,7 @@ import { db } from '@/lib/db';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { unreadEpisodes } from '@/lib/watchlist-updates';
 import { markWatchlistRead, refreshWatchlistUpdates } from '@/lib/watchlist-sync';
+import { readDeviceCapabilities } from '@/lib/device-capabilities';
 import { useAuth } from './auth';
 import { useToast } from './toast';
 import { resolveSource, useAppStore, type WatchlistEntry } from '@/lib/store';
@@ -133,6 +134,8 @@ function WatchlistCard({
         </div>
       </Link>
       {entry.updateError && <p className="mt-1 text-[11px] text-warning line-clamp-2" title={entry.updateError}>更新检查失败：{entry.updateError}</p>}
+      {readDeviceCapabilities().platform === 'windows' && <label className="flex gap-1 items-center text-xs text-muted mt-1"><input type="checkbox" checked={!!entry.autoDownload}
+        onChange={e => useAppStore.setState(s => ({ watchlist: s.watchlist.map(w => w.id === entry.id ? { ...w, autoDownload: e.target.checked } : w) }))}/>更新时下载</label>}
       {unreadEpisodes(entry) > 0 && <button type="button" className="mt-1 text-xs text-accent" onClick={() => markWatchlistRead(entry.id)}>标记已读</button>}
     </li>
   );
