@@ -99,11 +99,11 @@ function WatchContent() {
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
   const playerFrameRef = useRef<HTMLDivElement | null>(null);
-  /** 换源常驻面板：缓冲超时 / 播放失败时滚到这里，不再弹层 */
-  const switchPanelRef = useRef<HTMLDivElement | null>(null);
+  const switchPanelRef = useRef<HTMLDetailsElement | null>(null);
   const [sheetMaxHeight, setSheetMaxHeight] = useState<number | undefined>(undefined);
 
   const focusSwitchPanel = useCallback(() => {
+    if (switchPanelRef.current) switchPanelRef.current.open = true;
     switchPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, []);
 
@@ -295,31 +295,40 @@ function WatchContent() {
     }, 1000);
   }, [store.autoplayNext, store.privacyMode, currentIndex, episodes.length, goEpisode, sourceKey, vodId, clearCountdown, sharedProgressId]);
 
+  const showSwitchResult = useCallback((result: NonNullable<ReturnType<typeof prepareSwitchNavigation>>) => {
+    if (switchPanelRef.current) switchPanelRef.current.open = false;
+    const episode = result.targetTitle || `第 ${result.index + 1} 集`;
+    const message = `已切到 ${result.sourceName} · ${episode} · ${formatTime(result.position)}`;
+    toast(result.inferred ? message + '（按集数匹配）' : message, 'info', result.inferred ? {
+      action: { label: '查看选集', onClick: () => document.getElementById('watch-episodes')?.focus() },
+    } : undefined);
+  }, [toast]);
+
   const attemptedSources = useRef(new Set<string>());
   useEffect(() => { attemptedSources.current.clear(); }, [videoTitle, currentIndex]);
   const tryAutoSwitchSource = useCallback(() => {
-    focusSwitchPanel();
     attemptedSources.current.add(sourceKey);
     const next = peekNextSwitchCandidate(videoTitle, sourceKey, vodId, attemptedSources.current);
     if (!next) {
+      focusSwitchPanel();
       toast('没有其它可用源，请手动选择', 'warning');
       return;
     }
-    const href = prepareSwitchNavigation(next, {
+    const navigation = prepareSwitchNavigation(next, {
       currentTitle: videoTitle,
       currentIndex,
       position: playerApiRef.current?.getCurrentTime(),
       currentEpisodeTitle: detailQuery.data?.episodeTitles?.[currentIndex],
       queryClient,
     });
-    if (!href) {
+    if (!navigation) {
       toast('自动换源失败', 'error');
       return;
     }
-    toast(`已自动切换到「${next.source.name}」`, 'info');
-    router.replace(href, { scroll: false });
+    router.replace(navigation.href, { scroll: false });
+    showSwitchResult(navigation);
   }, [
-    focusSwitchPanel,
+    focusSwitchPanel, showSwitchResult,
     videoTitle,
     sourceKey,
     vodId,
@@ -482,12 +491,13 @@ function WatchContent() {
         const detail = await api.detail(result.vodId, nextSource, signal);
         candidate = { source: nextSource, result, detail };
       }
-      const href = prepareSwitchNavigation(candidate, { currentTitle: videoTitle, currentIndex, currentEpisodeTitle: detailQuery.data?.episodeTitles?.[currentIndex], queryClient });
-      if (!href) throw new Error('其他来源没有对应剧集');
-      router.replace(href, { scroll: false }); return true;
+      const navigation = prepareSwitchNavigation(candidate, { currentTitle: videoTitle, currentIndex, position: playerApiRef.current?.getCurrentTime(), currentEpisodeTitle: detailQuery.data?.episodeTitles?.[currentIndex], queryClient });
+      if (!navigation) throw new Error('其他来源没有对应剧集');
+      router.replace(navigation.href, { scroll: false });
+      showSwitchResult(navigation); return true;
     }
     return false;
-  }), [episodes.length, currentIndex, goEpisode, videoTitle, sourceKey, vodId, detailQuery.data?.episodeTitles, queryClient, router]);
+  }), [episodes.length, currentIndex, goEpisode, videoTitle, sourceKey, vodId, detailQuery.data?.episodeTitles, queryClient, router, showSwitchResult]);
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
@@ -556,6 +566,8 @@ function WatchContent() {
               trigger={['click']}
               placement="bottomRight"
               menu={{ items: [
+                { key: 'lines', label: '切换线路与测速', onClick: focusSwitchPanel },
+                { key: 'skip', label: markedCount ? `片头片尾设置（已标记 ${markedCount} 段）` : '片头片尾设置', onClick: () => setSkipPanelOpen(true) },
                 { key: 'one', label: '下载本集', onClick: () => void downloadMany('one') },
                 ...(episodes.length > 1 ? [
                   { key: 'remaining', label: '下载未看后续', onClick: () => void downloadMany('remaining') },
@@ -564,14 +576,9 @@ function WatchContent() {
               ] }}
             >
               <button type="button" className="btn-ghost btn-sm" aria-haspopup="menu">
-                <Icon name="download" className="w-4 h-4 sm:hidden" />
-                <span className="hidden sm:inline">下载</span>
-                <span className="sr-only sm:hidden">下载</span>
+                更多
               </button>
             </Dropdown>
-            <button type="button" className="btn-ghost btn-sm" onClick={focusSwitchPanel}>
-              切换资源
-            </button>
           </div>
         </div>
       </header>
@@ -645,10 +652,12 @@ function WatchContent() {
               )}
             </div>
 
-            {/* 换源常驻：搜索/测速结果直接展示，不必再点顶栏弹层 */}
+            {/* 折叠时仍保留候选源缓存，供卡顿时自动换源。 */}
             {verified && videoTitle && (
-              <div ref={switchPanelRef} className="min-w-0 max-w-full">
+              <details ref={switchPanelRef} className="min-w-0 max-w-full">
+                <summary className="cursor-pointer text-sm text-muted py-2">播放线路与测速</summary>
                 <SwitchSourcePanel
+                  onSwitched={showSwitchResult}
                   getPosition={() => playerApiRef.current?.getCurrentTime() ?? 0}
                   currentTitle={videoTitle}
                   currentSourceKey={sourceKey}
@@ -657,7 +666,7 @@ function WatchContent() {
                   currentEpisodeTitle={detailQuery.data?.episodeTitles?.[currentIndex]}
                   variant="inline"
                 />
-              </div>
+              </details>
             )}
 
             {/* 跳过面板挂在播放区：入口收到侧栏次级，默认不展开 */}
@@ -685,7 +694,7 @@ function WatchContent() {
           {/* 剧集侧栏 */}
           <aside className="bg-surface-raised rounded-lg p-3 h-fit">
             <div className="flex items-center justify-between gap-2 mb-2.5">
-              <h2 className="text-sm font-semibold text-content">
+              <h2 id="watch-episodes" tabIndex={-1} className="text-sm font-semibold text-content">
                 剧集列表{episodes.length > 0 && `（${episodes.length}）`}
               </h2>
               {/* 排列开关紧贴它所作用的列表：放在这里才看得出它管的是这一栏的顺序 */}
@@ -722,25 +731,8 @@ function WatchContent() {
                 ))}
               </div>
             )}
-            {/* 次级操作：跳过标记 / 自动连播，不与主控条抢视线 */}
-            <div className="mt-3 pt-3 border-t border-line space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  className={cn('btn-ghost btn-sm', skipPanelOpen && 'bg-chip text-content')}
-                  aria-expanded={skipPanelOpen}
-                  aria-haspopup="dialog"
-                  onClick={() => setSkipPanelOpen((v) => !v)}
-                  title={
-                    markedCount > 0
-                      ? `本剧已标记 ${markedCount} 段${skipMark?.enabled === false ? '（本剧跳过已关闭）' : ''}`
-                      : '标记片头 / 中段 / 片尾，供本剧各集自动跳过'
-                  }
-                >
-                  跳过标记{markedCount > 0 ? ` (${markedCount})` : ''}
-                  {markedCount > 0 && skipMark?.enabled === false && (
-                    <span className="ml-1 inline-block size-1.5 rounded-full bg-faint" aria-label="本剧跳过已关闭" />
-                  )}
-                </button>
+            <details className="mt-3 pt-2 border-t border-line text-xs text-muted">
+              <summary className="cursor-pointer py-1">播放选项</summary>
                 <label className="flex items-center gap-1.5 text-xs text-muted cursor-pointer shrink-0">
                   <input
                     type="checkbox"
@@ -750,11 +742,11 @@ function WatchContent() {
                   />
                   自动连播
                 </label>
-              </div>
+
               <p className="hidden md:block text-[10px] text-faint leading-relaxed">
                 快捷键：空格 播放/暂停 · ←/→ 快退/快进 5s · ↑/↓ 音量 · F 全屏 · Alt+←/→ 切换集数
               </p>
-            </div>
+            </details>
           </aside>
         </div>
       </main>

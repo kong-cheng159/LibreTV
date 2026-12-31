@@ -92,7 +92,7 @@ export function prepareSwitchNavigation(
     currentEpisodeTitle?: string;
     queryClient: { setQueryData: (key: unknown[], data: unknown) => void };
   }
-): string | null {
+) {
   if (!c.detail?.episodes?.length) return null;
   const targetIndex = matchEpisodeIndex(
     opts.currentEpisodeTitle,
@@ -104,7 +104,7 @@ export function prepareSwitchNavigation(
   if (!episodeUrl) return null;
   markOverlayNavigation();
   opts.queryClient.setQueryData(['detail', c.source.key, c.result.vodId, c.source.url], c.detail);
-  return buildWatchUrl({
+  const href = buildWatchUrl({
     sourceKey: c.source.key,
     vodId: c.result.vodId,
     index: targetIndex,
@@ -114,6 +114,12 @@ export function prepareSwitchNavigation(
     sourceUrl: c.source.url,
     detail: c.source.detail,
   });
+  const targetTitle = c.detail.episodeTitles?.[targetIndex];
+  const normalize = (text?: string) => text?.replace(/\s+/g, '').toLowerCase();
+  return { href, sourceName: c.source.name, index: targetIndex, targetTitle,
+    position: opts.position ?? 0, inferred: c.detail.episodes.length > 1 &&
+      (!opts.currentEpisodeTitle?.trim() || normalize(targetTitle) !== normalize(opts.currentEpisodeTitle)) };
+
 }
 
 /** 候选条目的稳定标识：选中态必须绑它，绑数组下标会在测速结果重排后指错源 */
@@ -129,6 +135,7 @@ export function SwitchSourcePanel({
   currentIndex,
   currentEpisodeTitle,
   getPosition,
+  onSwitched,
   variant = 'inline',
   onClose,
   className,
@@ -140,6 +147,7 @@ export function SwitchSourcePanel({
   /** 当前集标题：换源时优先按名对齐 */
   currentEpisodeTitle?: string;
   getPosition?: () => number;
+  onSwitched?: (result: NonNullable<ReturnType<typeof prepareSwitchNavigation>>) => void;
   variant?: 'inline' | 'modal';
   onClose?: () => void;
   className?: string;
@@ -384,19 +392,20 @@ export function SwitchSourcePanel({
       .get(cacheKeyFor(currentTitle))
       ?.candidates.find((x) => isCurrentCandidate(x, currentSourceKey, currentVodId))
       ?.detail?.episodeTitles?.[currentIndex];
-    const href = prepareSwitchNavigation(c, {
+    const result = prepareSwitchNavigation(c, {
       currentTitle,
       currentIndex,
       position: getPosition?.(),
       currentEpisodeTitle: currentEpisodeTitle || fromCacheTitle,
       queryClient,
     });
-    if (!href) {
+    if (!result) {
       toast('该源无可用播放资源', 'warning');
       return;
     }
     onClose?.();
-    router.replace(href, { scroll: false });
+    router.replace(result.href, { scroll: false });
+    onSwitched?.(result);
   };
 
   /** 单击：只预览该源详情；双击：真正换源播放 */

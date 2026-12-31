@@ -1,7 +1,7 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AppShell } from '@/components/app-shell';
 import { PageSearchBar } from '@/components/page-search-bar';
@@ -47,25 +47,22 @@ function BrowseContent() {
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
   }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
 
-  const [sourceKey, setSourceKey] = useState('');
-  const [typeId, setTypeId] = useState('');
-  const [page, setPage] = useState(1);
+  const params = useSearchParams();
+  const requestedSource = params.get('source');
+  const activeSource = sources.find(source => source.key === requestedSource) ?? sources[0];
+  const sourceKey = activeSource?.key ?? '';
   const listScrollRef = useRef<HTMLDivElement>(null);
+  const selectedCategoryRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (sources.length === 0) {
-      setSourceKey('');
-      return;
-    }
-    if (!sourceKey || !sources.some((s) => s.key === sourceKey)) {
-      setSourceKey(sources[0].key);
-    }
-  }, [sources, sourceKey]);
-
-  const activeSource = useMemo(
-    () => sources.find((s) => s.key === sourceKey),
-    [sources, sourceKey]
-  );
+  function selectCatalog(source: string, category = '', nextPage = 1) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('source', source);
+    if (category) url.searchParams.set('category', category);
+    else url.searchParams.delete('category');
+    if (nextPage > 1) url.searchParams.set('page', String(nextPage));
+    else url.searchParams.delete('page');
+    window.history.replaceState(null, '', url);
+  }
 
   const classesQuery = useQuery({
     queryKey: ['catalog-classes', activeSource?.key],
@@ -76,14 +73,12 @@ function BrowseContent() {
 
   const classes = classesQuery.data?.classes ?? [];
 
-  useEffect(() => {
-    setTypeId('');
-    setPage(1);
-  }, [activeSource?.key]);
-
-  useEffect(() => {
-    if (!typeId && classes.length > 0) setTypeId(classes[0].type_id);
-  }, [classes, typeId]);
+  const selectedClass = sourceKey === requestedSource
+    ? classes.find(category => category.type_id === params.get('category'))
+    : undefined;
+  const typeId = selectedClass?.type_id ?? classes[0]?.type_id ?? '';
+  const requestedPage = Number(params.get('page'));
+  const page = selectedClass && Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
 
   const listQuery = useQuery({
     queryKey: ['catalog-list', activeSource?.key, typeId, page],
@@ -94,11 +89,44 @@ function BrowseContent() {
 
   const items = listQuery.data?.items ?? [];
   const pagecount = listQuery.data?.pagecount ?? 1;
+  const hasItems = items.length > 0;
 
   // 换源 / 换分类 / 翻页后把列表滚回顶部，避免停在上一页中部
-  useEffect(() => {
+  useLayoutEffect(() => {
     listScrollRef.current?.scrollTo({ top: 0 });
   }, [sourceKey, typeId, page]);
+
+  useLayoutEffect(() => {
+    const button = selectedCategoryRef.current;
+    const panel = button?.parentElement;
+    if (!button || !panel) return;
+    const reveal = () => {
+      const row = button.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      if (row.top < bounds.top) panel.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [typeId, classesQuery.data, verified]);
+
+  useLayoutEffect(() => {
+    const list = listScrollRef.current;
+    const saved = window.history.state?.catalogReturn;
+    if (!list || !saved || !hasItems || saved.source !== sourceKey ||
+        saved.category !== typeId || saved.page !== page) return;
+    const card = list.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(saved.card)}"]`);
+    list.scrollTop = card
+      ? list.scrollTop + card.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset
+      : saved.scrollTop;
+    card?.focus({ preventScroll: true });
+    card?.animate(
+      [{ outline: '2px solid rgb(var(--c-accent))' }, { outline: '2px solid transparent' }],
+      { duration: 1500 }
+    );
+  }, [sourceKey, typeId, page, hasItems, verified]);
 
   const openItem = useCallback(
     (item: SearchResultItem) => {
@@ -108,6 +136,16 @@ function BrowseContent() {
         { url: item.sourceUrl, name: item.sourceName }
       );
       if (!source) return;
+      const list = listScrollRef.current;
+      const key = `video:${item.sourceKey}:${item.vodId}`;
+      const card = list?.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+      if (list && card) {
+        window.history.replaceState({
+          ...window.history.state,
+          catalogReturn: { source: sourceKey, category: typeId, page, card: key,
+            scrollTop: list.scrollTop, offset: card.getBoundingClientRect().top - list.getBoundingClientRect().top },
+        }, '');
+      }
       const href = buildWatchUrl({
         sourceKey: item.sourceKey,
         vodId: item.vodId,
@@ -117,7 +155,7 @@ function BrowseContent() {
       });
       router.push(href);
     },
-    [customAPIs, envSources, router]
+    [customAPIs, envSources, router, sourceKey, typeId, page]
   );
 
   if (!verified) {
@@ -154,7 +192,7 @@ function BrowseContent() {
               <div className="w-full max-w-2xl">
                 <Dropdown
                   value={sourceKey}
-                  onChange={(v) => setSourceKey(v)}
+                  onChange={(v) => selectCatalog(v)}
                   options={sourceOptions}
                   ariaLabel="选择点播源"
                   searchable
@@ -178,6 +216,7 @@ function BrowseContent() {
                   {classes.map((c) => (
                     <button
                       key={c.type_id}
+                      ref={typeId === c.type_id ? selectedCategoryRef : undefined}
                       type="button"
                       role="option"
                       aria-selected={typeId === c.type_id}
@@ -187,10 +226,7 @@ function BrowseContent() {
                           ? 'bg-accent/15 border-accent/40 text-accent'
                           : 'bg-chip border-line text-muted hover:text-content hover:border-line-strong'
                       )}
-                      onClick={() => {
-                        setTypeId(c.type_id);
-                        setPage(1);
-                      }}
+                      onClick={() => selectCatalog(sourceKey, c.type_id)}
                     >
                       {c.type_name}
                     </button>
@@ -241,7 +277,7 @@ function BrowseContent() {
               type="button"
               className="btn-ghost btn-sm"
               disabled={page <= 1 || listQuery.isFetching}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => selectCatalog(sourceKey, typeId, page - 1)}
             >
               上一页
             </button>
@@ -252,7 +288,7 @@ function BrowseContent() {
               type="button"
               className="btn-ghost btn-sm"
               disabled={page >= pagecount || listQuery.isFetching}
-              onClick={() => setPage((p) => p + 1)}
+              onClick={() => selectCatalog(sourceKey, typeId, page + 1)}
             >
               下一页
             </button>
