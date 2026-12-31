@@ -351,7 +351,12 @@ describe('autoRefreshSubscriptions', () => {
     expect(useAppStore.getState().subscriptions[0].failStreak).toBe(2);
 
     fetchSourceList.mockResolvedValue(payload);
-    await autoRefreshSubscriptions(now);
+    const failedAt = useAppStore.getState().subscriptions[0].lastFailedAt!;
+    const retryDelay = 30 * 60 * 1000;
+    await autoRefreshSubscriptions(failedAt + retryDelay - 1);
+    expect(fetchSourceList).toHaveBeenCalledTimes(1);
+    await autoRefreshSubscriptions(failedAt + retryDelay);
+    expect(fetchSourceList).toHaveBeenCalledTimes(2);
     expect(useAppStore.getState().subscriptions[0].failStreak).toBe(0);
   });
 
