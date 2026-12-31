@@ -6,7 +6,10 @@ import { addSearchHistory, clearSearchHistory, db, removeSearchHistory, restoreS
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 import { Icon } from './icon';
-import { useAppStore } from '@/lib/store';
+import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
+import { api } from '@/lib/client-api';
+import { useHomePreferences } from '@/lib/home-preferences';
+import { validateSourceUrl } from '@/lib/utils';
 
 /** 下拉最多展示条数，与 db 层 MAX_SEARCH_HISTORY 保持一致 */
 const HISTORY_LIMIT = 10;
@@ -27,11 +30,41 @@ export function useSearchHistory(input: string) {
     queryFn: () => db.searchHistory.orderBy('timestamp').reverse().limit(HISTORY_LIMIT).toArray(),
   });
 
+  const group = useHomePreferences(s => s.groups.find(g => g.name === s.active));
+  const selected = useAppStore(s => s.selectedKeys);
+  const privacy = useAppStore(s => s.privacyMode);
+  const filterAdult = useAppStore(s => s.yellowFilter);
+  const keyword = input.trim();
+  const [term, setTerm] = useState('');
+  useEffect(() => {
+    if (!open || !keyword) return;
+    const timer = window.setTimeout(() => setTerm(keyword), 420);
+    return () => window.clearTimeout(timer);
+  }, [open, keyword]);
+  const suggestions = useQuery({
+    queryKey: ['suggest', term, selected, group?.keys, filterAdult],
+    enabled: open && !privacy && !!keyword && keyword === term,
+    staleTime: 60000, retry: false,
+    queryFn: async ({ signal }) => {
+      const state = useAppStore.getState();
+      const sources = selected.filter(key => (!group || group.keys.includes(key)) &&
+        !isSourceDisabled(state, key) && !isInDisabledSubscription(state, key))
+        .map(key => resolveSource(state, key))
+        .filter((s): s is NonNullable<typeof s> => !!s && validateSourceUrl(s.url) && (!filterAdult || !s.isAdult))
+        .slice(0, 3);
+      if (!sources.length) return [];
+      const response = await api.search(term, sources, filterAdult, { signal });
+      return [...new Set(response.list.map(item => item.name.trim()).filter(name =>
+        name.toLowerCase().includes(term.toLowerCase())))].slice(0, 6);
+    },
+  });
   const matches = useMemo(() => {
-    const all = history.data ?? [];
-    const keyword = input.trim().toLowerCase();
-    return keyword ? all.filter((h) => h.text.toLowerCase().includes(keyword)) : all;
-  }, [history.data, input]);
+    if (privacy) return [];
+    const recent = (history.data ?? []).filter(h => h.text.toLowerCase().includes(keyword.toLowerCase()));
+    const names = term === keyword ? suggestions.data ?? [] : [];
+    return [...recent, ...names.filter(name => !recent.some(h => h.text === name))
+      .map(text => ({ text, suggestion: true }))];
+  }, [history.data, keyword, term, suggestions.data, privacy]);
 
   // 唯一命中项与输入内容完全一致时不展开：否则会盖住用户刚敲进去的内容
   const hasSuggestions = matches.length > 0 && !(matches.length === 1 && matches[0].text === input.trim());
@@ -154,7 +187,7 @@ export function SearchHistoryDropdown({
 }: {
   /** 同时作为 listbox 的 id 前缀：外部输入框用 aria-controls 指向它 */
   id: string;
-  matches: { text: string }[];
+  matches: { text: string; suggestion?: boolean }[];
   activeIndex: number;
   onPick: (text: string) => void;
   onRemove: (text: string) => void;
@@ -181,21 +214,21 @@ export function SearchHistoryDropdown({
       <div className="flex items-center justify-between pl-4 pr-2 py-2 border-b border-line">
         <span className="flex items-center gap-1.5 text-xs text-faint">
           <Icon name="clock" className="w-3.5 h-3.5" />
-          最近搜索
+          {matches.some(m => m.suggestion) ? '搜索建议' : '最近搜索'}
         </span>
-        <button
+        {matches.some(m => !m.suggestion) && <button
           type="button"
           className="px-2 py-1 rounded-md text-xs text-faint hover:text-danger hover:bg-hover transition-colors"
           onClick={onClearAll}
         >
-          清空
-        </button>
+          清空历史
+        </button>}
       </div>
       <ul
         ref={listRef}
         id={id}
         role="listbox"
-        aria-label="最近搜索"
+        aria-label="搜索建议"
         className="max-h-[min(70vh,400px)] overflow-y-auto scrollbar-thin py-1"
       >
         {matches.map((h, i) => (
@@ -213,14 +246,14 @@ export function SearchHistoryDropdown({
             >
               {h.text}
             </button>
-            <button
+            {h.suggestion ? <span className="text-xs text-muted mr-4">影片</span> : <button
               type="button"
               className="shrink-0 p-1.5 mr-2 rounded-md text-faint hover:text-danger hover:bg-chip transition-colors"
               aria-label={`删除搜索记录 ${h.text}`}
               onClick={() => onRemove(h.text)}
             >
               <Icon name="close" className="w-3.5 h-3.5" />
-            </button>
+            </button>}
           </li>
         ))}
       </ul>

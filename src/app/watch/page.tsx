@@ -589,6 +589,7 @@ function WatchContent() {
             <div ref={playerFrameRef} className="relative aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
                 <PlayerShell
+                  sourceEndpoint={source?.url}
                   url={currentUrl}
                   title={videoTitle}
                   adFilter={store.adFilter}

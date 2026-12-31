@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AppShell } from '@/components/app-shell';
@@ -48,13 +48,21 @@ function BrowseContent() {
   }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
 
   const params = useSearchParams();
-  const requestedSource = params.get('source');
+  const privacy = useAppStore(s => s.privacyMode);
+  const [savedCatalog, setSavedCatalog] = useState<URLSearchParams>();
+  useLayoutEffect(() => {
+    try {
+      setSavedCatalog(new URLSearchParams(privacy ? '' : localStorage.getItem('libretv.catalog') ?? ''));
+    } catch { setSavedCatalog(new URLSearchParams()); }
+  }, [privacy]);
+  const selection = params.has('source') || privacy ? params : savedCatalog;
+  const requestedSource = selection?.get('source');
   const activeSource = sources.find(source => source.key === requestedSource) ?? sources[0];
   const sourceKey = activeSource?.key ?? '';
   const listScrollRef = useRef<HTMLDivElement>(null);
   const selectedCategoryRef = useRef<HTMLButtonElement>(null);
 
-  function selectCatalog(source: string, category = '', nextPage = 1) {
+  const selectCatalog = useCallback((source: string, category = '', nextPage = 1) => {
     const url = new URL(window.location.href);
     url.searchParams.set('source', source);
     if (category) url.searchParams.set('category', category);
@@ -62,22 +70,22 @@ function BrowseContent() {
     if (nextPage > 1) url.searchParams.set('page', String(nextPage));
     else url.searchParams.delete('page');
     window.history.replaceState(null, '', url);
-  }
+  }, []);
 
   const classesQuery = useQuery({
     queryKey: ['catalog-classes', activeSource?.key],
     queryFn: () => api.catalog.classes(activeSource!),
-    enabled: verified && !!activeSource,
+    enabled: verified && !!savedCatalog && !!activeSource,
     staleTime: 5 * 60_000,
   });
 
   const classes = classesQuery.data?.classes ?? [];
 
   const selectedClass = sourceKey === requestedSource
-    ? classes.find(category => category.type_id === params.get('category'))
+    ? classes.find(category => category.type_id === selection?.get('category'))
     : undefined;
   const typeId = selectedClass?.type_id ?? classes[0]?.type_id ?? '';
-  const requestedPage = Number(params.get('page'));
+  const requestedPage = Number(selection?.get('page'));
   const page = selectedClass && Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
 
   const listQuery = useQuery({
@@ -89,6 +97,20 @@ function BrowseContent() {
 
   const items = listQuery.data?.items ?? [];
   const pagecount = listQuery.data?.pagecount ?? 1;
+  useLayoutEffect(() => {
+    if (!verified || !savedCatalog || !typeId || !listQuery.data) return;
+    if (page > pagecount && page > 1) {
+      selectCatalog(sourceKey, typeId, Math.max(1, pagecount));
+      return;
+    }
+    if (privacy) return;
+    try {
+      localStorage.setItem('libretv.catalog', new URLSearchParams({
+        source: sourceKey, category: typeId, page: String(page),
+      }).toString());
+    } catch { /* 存储不可用时仍可通过地址栏返回 */ }
+  }, [verified, savedCatalog, privacy, listQuery.data, page, pagecount, sourceKey, typeId, selectCatalog]);
+
   const hasItems = items.length > 0;
 
   // 换源 / 换分类 / 翻页后把列表滚回顶部，避免停在上一页中部

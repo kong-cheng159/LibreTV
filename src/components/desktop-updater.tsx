@@ -81,7 +81,7 @@ export function DesktopUpdaterPanel() {
       }
       let downloaded = 0;
       let contentLength: number | null = null;
-      await update.downloadAndInstall((event) => {
+      await update.download((event) => {
         if (event.event === 'Started') {
           contentLength = event.data.contentLength ?? null;
           setState({ kind: 'downloading', percent: 0 });
@@ -96,6 +96,9 @@ export function DesktopUpdaterPanel() {
           setState({ kind: 'installing' });
         }
       });
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('stop_desktop_server_for_update');
+      await update.install();
       toast('更新已就绪，即将重启…', 'success');
       await relaunch();
     } catch (err) {

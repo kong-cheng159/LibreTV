@@ -1,5 +1,6 @@
 // 采集站（Apple CMS 资源站）描述
 export interface SourceConfig {
+  timeoutMs?: number;
   /** 唯一标识，如 "custom_0"；内置源直接用短名 */
   key: string;
   name: string;

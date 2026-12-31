@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
+import { FilmActions } from './film-actions';
 import { useInView } from './use-in-view';
 
 // —— 跨源同名聚合 ——
@@ -362,6 +363,7 @@ export function VideoCard({
   }, [inView, item.sourceKey, item.vodId]);
 
   return (
+    <FilmActions item={item} source={sources?.find(s => s.key === item.sourceKey)} play={onClick}>
     <div
       ref={inViewRef}
       className="card cursor-pointer hover:scale-[1.02] hover:shadow-md h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
@@ -423,6 +425,7 @@ export function VideoCard({
         </div>
       </div>
     </div>
+    </FilmActions>
   );
 }
 

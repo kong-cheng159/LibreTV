@@ -81,6 +81,7 @@ export interface SourceSubscription {
   lastStatus?: 'ok' | 'error';
   /** 上次同步的失败原因（lastStatus 为 error 时展示，保留到下次同步） */
   lastError?: string;
+  lastFailedAt?: number;
   /** 上次成功同步导入的数量统计 */
   lastCounts?: SubscriptionSyncCounts;
   /**
@@ -224,6 +225,8 @@ export interface SourceDisableEvent {
 
 /** 点播源健康度条目（按 sourceKey），随搜索结果滚动更新 */
 export interface SourceHealthEntry {
+  attempts?: number;
+  successes?: number;
   ok: boolean;
   ms?: number;
   error?: string;
@@ -561,6 +564,7 @@ export const useAppStore = create<AppState>()(
                   ...s,
                   lastStatus: 'error',
                   lastError: error,
+                  lastFailedAt: Date.now(),
                   failStreak: countFailure ? (s.failStreak ?? 0) + 1 : s.failStreak,
                 }
               : s
@@ -829,6 +833,8 @@ export const useAppStore = create<AppState>()(
             : (prev?.disableCount ?? 0);
           // entry 覆盖旧记录：成功时停用标记随之消失（立即恢复）
           const entry: SourceHealthEntry = {
+            attempts: (prev?.attempts ?? 0) + 1,
+            successes: (prev?.successes ?? 0) + Number(o.ok),
             ok: o.ok,
             ms: o.ms,
             error: o.error,

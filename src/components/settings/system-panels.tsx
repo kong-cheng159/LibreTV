@@ -1,4 +1,5 @@
 'use client';
+import { DesktopWindowSettings } from '../desktop-window';
 import Link from 'next/link';
 import { DisplaySettings } from '../display-settings';
 import { DesktopUpdaterPanel } from '../desktop-updater';
@@ -63,6 +64,7 @@ export function SystemPanel({ section }: { section: SettingSection }) {
     );
   return (
     <div className="space-y-5">
+      <DesktopWindowSettings />
       <DesktopUpdaterPanel />
       <h2 className="font-medium">更新与关于</h2>
       <p className="text-sm text-muted">

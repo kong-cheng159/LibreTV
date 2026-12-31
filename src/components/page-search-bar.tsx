@@ -7,7 +7,7 @@ import { Icon } from './icon';
 import { cn } from '@/lib/utils';
 
 /** 页内轻量搜索条（直播等非首页场景），替代旧 Header 的 showSearch */
-export function PageSearchBar({ className }: { className?: string }) {
+export function PageSearchBar({ className, onSubmitSearch }: { className?: string; onSubmitSearch?: () => void }) {
   const router = useRouter();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -17,6 +17,7 @@ export function PageSearchBar({ className }: { className?: string }) {
     const q = text.trim().slice(0, 100);
     if (!q) return;
     searchHistory.close();
+    onSubmitSearch?.();
     router.push(`/?s=${encodeURIComponent(q)}`, { scroll: false });
     searchHistory.record(q);
   };
@@ -59,9 +60,9 @@ export function PageSearchBar({ className }: { className?: string }) {
             })}
             role="combobox"
             aria-expanded={searchHistory.visible}
-            aria-controls="page-search-history"
+            aria-controls={onSubmitSearch ? 'quick-history' : 'page-search-history'}
             aria-activedescendant={searchHistory.visible && searchHistory.matches[searchHistory.activeIndex]
-              ? `page-search-history-${searchHistory.activeIndex}` : undefined}
+              ? `${onSubmitSearch ? 'quick-history' : 'page-search-history'}-${searchHistory.activeIndex}` : undefined}
             aria-autocomplete="list"
           />
           {query && (
@@ -81,7 +82,7 @@ export function PageSearchBar({ className }: { className?: string }) {
         </div>
         {searchHistory.visible && (
           <SearchHistoryDropdown
-            id="page-search-history"
+            id={onSubmitSearch ? 'quick-history' : 'page-search-history'}
             matches={searchHistory.matches}
             activeIndex={searchHistory.activeIndex}
             onPick={(t) => {

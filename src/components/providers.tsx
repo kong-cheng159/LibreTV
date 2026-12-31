@@ -6,6 +6,9 @@ import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
 import { WatchlistUpdater } from './watchlist-updater';
 import { FamilyAgent } from './family-agent';
+import { DesktopHideShortcut } from './desktop-window';
+import { SourceMaintenance } from './source-maintenance';
+import { QuickSearch } from './home-tools';
 import { DisplayController } from './display-controller';
 import { TVPlaybackControls } from './tv-playback-controls';
 import { ThemeProvider, useTheme } from './theme';
@@ -62,7 +65,7 @@ export function Providers({ children }: { children: ReactNode }) {
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
           <DownloadSlotProvider>
             <GlobalDownloadManager />
-            <AuthProvider><DisplayController /><TVPlaybackControls /><FamilyAgent /><WatchlistUpdater />{children}</AuthProvider>
+            <AuthProvider><QuickSearch /><SourceMaintenance /><DesktopHideShortcut /><DisplayController /><TVPlaybackControls /><FamilyAgent /><WatchlistUpdater />{children}</AuthProvider>
           </DownloadSlotProvider>
         </ToastProvider>
         </AntThemeBridge>

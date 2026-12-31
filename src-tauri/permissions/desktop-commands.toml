@@ -30,3 +30,8 @@ commands.allow = [
   "open_download_output",
   "delete_download_output"
 ]
+
+[[permission]]
+identifier = "allow-stop-desktop-server-for-update"
+description = "Stop the LibreTV sidecar before installing a verified update."
+commands.allow = ["stop_desktop_server_for_update"]

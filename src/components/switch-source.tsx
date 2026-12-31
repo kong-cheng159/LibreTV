@@ -1,5 +1,6 @@
 'use client';
 
+import { playRate } from '@/lib/source-policy';
 import { markOverlayNavigation } from '@/lib/navigation-back';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -53,7 +54,7 @@ function sourceScore(candidate: Candidate, health = useAppStore.getState().sourc
   const entry = health[candidate.source.key];
   if (!candidate.ok || entry?.permanent || (entry?.disabledUntil ?? 0) > Date.now()) return 0;
   const penalty = Math.min(50, (candidate.ms ?? 5000) / 100) + (entry?.failStreak ?? 0) * 15;
-  return Math.max(1, Math.round(100 - penalty));
+  return Math.max(1, Math.round(100 - penalty - (playRate(candidate.source.url) < 0 ? 10 : 25 * (1 - playRate(candidate.source.url)))));
 }
 
 /** 供播放失败自动换源：取缓存里下一个可用且非当前的候选 */

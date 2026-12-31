@@ -1,5 +1,6 @@
 'use client';
 
+import { policy, recordPlay } from '@/lib/source-policy';
 import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
 import { screenshotFilename, savePlaybackScreenshot, UserCancelledError } from '@/lib/screenshot';
@@ -133,6 +134,7 @@ interface PlayerShellProps {
    * 单码率 m3u8 / 直链的分辨率只能等解码后才知道，播放一次后回写缓存，
    * 下次搜索同一部剧就能直接显示画质，不必再探测。
    */
+  sourceEndpoint?: string;
   onQuality?: (height: number) => void;
   /** 恢复策略判源不可用（重试耗尽/格式硬失败）时回调：父级弹出换源面板 */
   onRequestSwitchSource?: (reason: string) => void;
@@ -147,6 +149,7 @@ interface PlayerShellProps {
 }
 
 export function PlayerShell({
+  sourceEndpoint,
   url,
   title,
   adFilter,
@@ -335,15 +338,16 @@ export function PlayerShell({
   };
 
   // 始终持有最新 props/回调，避免重建播放器
+  const lastOutcome = useRef('');
   const propsRef = useRef({
-    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
+    sourceEndpoint, url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource, onOpenSwitchPanel,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, sourceHealth,
   });
   propsRef.current = {
-    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
+    sourceEndpoint, url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource, onOpenSwitchPanel,
@@ -701,7 +705,22 @@ export function PlayerShell({
    * 自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
    * 注意：不销毁 ArtPlayer，只销毁并重建 hls，从而保留网页全屏等播放器状态。
    */
+  const reportStart = (ok: boolean) => {
+    const {sourceEndpoint, url, episodeKey} = propsRef.current;
+    const key = JSON.stringify([sourceEndpoint,url,episodeKey]);
+    if (!sourceEndpoint || lastOutcome.current === key) return;
+    lastOutcome.current = key;
+    recordPlay(sourceEndpoint, ok);
+  };
+
   const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
+    const endpoint = propsRef.current.sourceEndpoint;
+    const proxyMode = endpoint ? policy(endpoint).proxy : undefined;
+    if (proxyMode === 'direct') allowProxyFallback = false;
+    if (proxyMode === 'proxy' && /^https?:/.test(mediaUrl) && /\.m3u8(?:[?#]|$)/i.test(mediaUrl)) {
+      mediaUrl = '/api/proxy?url=' + encodeURIComponent(mediaUrl);
+      allowProxyFallback = false;
+    }
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
     hlsRef.current?.destroy();
@@ -877,6 +896,7 @@ export function PlayerShell({
         case 'switch-source': {
           // 覆盖播放开始后的场景：起播失败走 setError 遮罩；
           // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError）
+          reportStart(false);
           const message = `${describeHlsError(data.type, data.details)}：${decision.reason}`;
           if (playbackStartedRef.current) {
             showHint(message);
@@ -1115,6 +1135,14 @@ export function PlayerShell({
     // 默认关闭（设置项 volumeBoost）：不接入时完全不碰音频链路。
     // 纯附加：不改动 ArtPlayer 的 volume/滑块/快捷键；失败时原样播放。
     art.on('video:playing', () => {
+      reportStart(true);
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({title: propsRef.current.title || 'LibreTV'});
+        navigator.mediaSession.setActionHandler('play', () => { void art.video.play().catch(() => {}); });
+        navigator.mediaSession.setActionHandler('pause', () => art.video.pause());
+        navigator.mediaSession.setActionHandler('nexttrack', propsRef.current.hasNextEpisode ? () => propsRef.current.onNextEpisode?.() : null);
+        navigator.mediaSession.setActionHandler('previoustrack', propsRef.current.hasPrevEpisode ? () => propsRef.current.onPrevEpisode?.() : null);
+      }
       if (!propsRef.current.volumeBoost) return;
       if (!volumeBoostRef.current) {
         volumeBoostRef.current = attachVolumeBoost(art.video);
@@ -1226,6 +1254,11 @@ export function PlayerShell({
     art.on('video:canplay', () => {
       clearBuffering();
     });
+    art.on('destroy', () => {
+      if (!('mediaSession' in navigator)) return;
+      navigator.mediaSession.metadata = null;
+      for (const action of ['play','pause','nexttrack','previoustrack'] as const) navigator.mediaSession.setActionHandler(action, null);
+    });
     art.on('video:error', () => {
       mediaHealthyRef.current = false;
       clearBuffering();
@@ -1237,6 +1270,7 @@ export function PlayerShell({
         setupHls(art.video, currentMediaUrlRef.current, true);
         return;
       }
+      reportStart(false);
       setError('视频播放失败，请尝试其他视频源');
     });
     art.on('video:timeupdate', () => {

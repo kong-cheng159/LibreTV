@@ -58,6 +58,9 @@ pub fn run() {
         })
         .manage(DownloadWriteState::default())
         .invoke_handler(tauri::generate_handler![
+            stop_desktop_server_for_update,
+            desktop_window_action,
+            open_watch_window,
             save_text_file,
             family_session::desktop_save_family_session,
             family_session::desktop_clear_family_session,
@@ -144,7 +147,19 @@ pub fn run() {
             let background_window = window.clone();
             window.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    if background_window.hide().is_ok() { api.prevent_close(); }
+                    if desktop_close_mode(background_window.app_handle()) == "exit" {
+                        background_window.app_handle().exit(0);
+                    } else if desktop_close_mode(background_window.app_handle()) == "ask" {
+                        api.prevent_close();
+                        let current = background_window.clone();
+                        background_window.dialog().message("是否退出 LibreTV？选择否将隐藏到托盘。")
+                            .title("关闭窗口").buttons(tauri_plugin_dialog::MessageDialogButtons::YesNo)
+                            .show(move |exit| {
+                                if exit { current.app_handle().exit(0); } else { let _ = current.hide(); }
+                            });
+                    } else if background_window.hide().is_ok() {
+                        api.prevent_close();
+                    }
                 }
             });
             Ok(())
@@ -196,6 +211,24 @@ fn open_system_player(app: AppHandle, url: String) -> Result<(), String> {
         return Err("仅支持 HTTP(S) 播放地址".to_string());
     }
     external_player::open(&app, parsed.as_str())
+}
+
+#[tauri::command]
+async fn open_watch_window(app: AppHandle, href: String) -> Result<(), String> {
+    let port = if cfg!(debug_assertions) { DEV_PORT } else { DESKTOP_PORT };
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(|e| e.to_string())?;
+    let target = base.join(&href).map_err(|e| e.to_string())?;
+    if target.origin() != base.origin() || target.path() != "/watch" || !href.starts_with("/watch?") {
+        return Err("播放地址无效".into());
+    }
+    let origin = base.origin();
+    WebviewWindowBuilder::new(&app, format!("watch-{}", Uuid::new_v4()), WebviewUrl::External(target))
+        .title("LibreTV · 播放")
+        .inner_size(1152.0, 720.0)
+        .on_navigation(move |url| url.origin() == origin)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 站内导航留在窗口里。Tauri 在 Windows 上用 http://tauri.localhost 提供启动页，
@@ -270,6 +303,29 @@ fn download_dir(webview: &tauri::Webview) -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir())
 }
 
+#[tauri::command]
+async fn stop_desktop_server_for_update(app: AppHandle) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    kill_sidecar(&app);
+    if wait_for_port_release(DESKTOP_PORT).await {
+        Ok(())
+    } else {
+        Err("LibreTV 后台尚未关闭，请退出应用后重试更新。".into())
+    }
+}
+
+async fn wait_for_port_release(port: u16) -> bool {
+    for _ in 0..30 {
+        if port_is_free(port) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    port_is_free(port)
+}
+
 fn kill_sidecar(app: &AppHandle) {
     let state = app.state::<SidecarState>();
     if let Some(child) = state.child.lock().ok().and_then(|mut lock| lock.take()) {
@@ -296,7 +352,7 @@ async fn boot(app: AppHandle) -> Result<(), String> {
     set_status(&window, "正在启动…");
     let _ = window.show();
 
-    if !port_is_free(DESKTOP_PORT) {
+    if !wait_for_port_release(DESKTOP_PORT).await {
         return Err(format!(
             "127.0.0.1:{DESKTOP_PORT} 已被占用。请结束占用该端口的进程后重新打开 LibreTV。"
         ));
@@ -327,7 +383,11 @@ async fn boot(app: AppHandle) -> Result<(), String> {
         .shell()
         .sidecar("node")
         .map_err(|err| format!("无法定位 Node sidecar：{err}"))?
-        .args(["server.js"])
+        .args(["-e", concat!(
+            "process.stdin.on('end', () => process.exit(0));",
+            "process.stdin.resume();",
+            "require('./server.js');"
+        )])
         .current_dir(&standalone_dir)
         .env("PORT", DESKTOP_PORT.to_string())
         .env("HOSTNAME", "127.0.0.1")
@@ -491,4 +551,37 @@ fn report_error(app: &AppHandle, message: &str) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn desktop_close_mode(app: &AppHandle) -> String {
+    match app.path().app_config_dir().ok()
+        .and_then(|dir| fs::read_to_string(dir.join("close-mode")).ok())
+        .as_deref() {
+        Some("exit") => "exit".into(),
+        Some("ask") => "ask".into(),
+        _ => "tray".into(),
+    }
+}
+
+#[tauri::command]
+fn desktop_window_action(window: tauri::WebviewWindow, action: String) -> Result<String, String> {
+    let app = window.app_handle();
+    match action.as_str() {
+        "read" => return Ok(desktop_close_mode(app)),
+        "tray" | "exit" | "ask" => {
+            let dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
+            fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            fs::write(dir.join("close-mode"), &action).map_err(|err| err.to_string())?;
+        }
+        "pin" | "unpin" => window.set_always_on_top(action == "pin").map_err(|err| err.to_string())?,
+        "hide" => {
+            if window.label() == "main" {
+                window.hide().map_err(|err| err.to_string())?;
+            } else {
+                window.minimize().map_err(|err| err.to_string())?;
+            }
+        }
+        _ => return Err("Unknown window action".into()),
+    }
+    Ok(action)
 }

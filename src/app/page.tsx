@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AppShell } from '@/components/app-shell';
-import { WatchlistSection } from '@/components/watchlist-section';
-import { RecommendSection } from '@/components/douban-section';
+import { HomeTools, HomeSections } from '@/components/home-tools';
+import { useHomePreferences } from '@/lib/home-preferences';
 import { VideoCard } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { qualityKey, qualityLabel } from '@/lib/quality';
@@ -97,7 +97,7 @@ function HomeContent() {
     envSources.find((a) => a.key === key)?.name ??
     key;
 
-  const selectedSources = useMemo(() => {
+  const availableSources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索
     const seen = new Set<string>();
     return selectedKeys
@@ -112,21 +112,24 @@ function HomeContent() {
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
   }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
+  const group = useHomePreferences(s => s.groups.find(g => g.name === s.active));
+  const scopedKeys = useMemo(() => group ? selectedKeys.filter(key => group.keys.includes(key)) : selectedKeys, [selectedKeys, group]);
+  const selectedSources = useMemo(() => group ? availableSources.filter(source => group.keys.includes(source.key)) : availableSources, [availableSources, group]);
   const disabledSources = useMemo(
-    () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
-    [selectedKeys, sourceHealth]
+    () => scopedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
+    [scopedKeys, sourceHealth]
   );
   // 来自已关闭订阅的源：勾选状态还在，但本次搜索用不到，必须明确告知
   const offSubscriptionSources = useMemo(
     () =>
-      selectedKeys.filter(
+      scopedKeys.filter(
         (key) => !isSourceDisabled({ sourceHealth }, key) && isInDisabledSubscription({ subscriptions }, key)
       ),
-    [selectedKeys, sourceHealth, subscriptions]
+    [scopedKeys, sourceHealth, subscriptions]
   );
 
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter],
+    queryKey: ['search', urlQuery, selectedKeys, yellowFilter, group?.keys],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
@@ -163,7 +166,7 @@ function HomeContent() {
       return;
     }
     if (selectedSources.length === 0) {
-      toast('请先在设置中添加并勾选点播源', 'warning');
+      toast(group ? '分组没有可用源，请编辑分组' : '请先在设置中添加并勾选点播源', 'warning');
       return;
     }
     searchHistory.close();
@@ -209,23 +212,39 @@ function HomeContent() {
   const sortByYear = searchParams.get('sort') === 'year';
   const qualityMap = useAppStore(s => s.qualityMap);
   const facetQuery = searchParams.toString();
-  const updateResults = (key: 'source' | 'sort' | Facet, value: string) => {
-    const params = new URLSearchParams(searchParams.toString());
+  const updateResults = (key: 'source' | 'sort' | 'exact' | 'exclude' | Facet, value: string) => {
+    const params = new URLSearchParams(window.location.search);
     if (value) params.set(key, value);
     else params.delete(key);
     window.history.replaceState(null, '', `?${params}`);
   };
   const filteredList = useMemo(() => {
     const params = new URLSearchParams(facetQuery);
-    const items = list.filter(item => (!resultSource || item.sourceKey === resultSource)
+    const excludes = (params.get('exclude') || '').toLowerCase().split(/[，,、\s]+/).filter(Boolean);
+    const items = list.filter(item => (!params.has('exact') || item.name.trim().toLowerCase() === urlQuery.trim().toLowerCase())
+      && !excludes.some(word => item.name.toLowerCase().includes(word)) && (!resultSource || item.sourceKey === resultSource)
       && facets.every(key => !params.get(key) || facetValue(item, key, qualityMap) === params.get(key)));
     if (!sortByYear) return items;
     const year = (item: SearchResultItem) => Number(item.year?.match(/\d{4}/)?.[0] ?? 0);
     return [...items].sort((a, b) => year(b) - year(a));
-  }, [list, resultSource, sortByYear, facetQuery, qualityMap]);
+  }, [list, resultSource, sortByYear, facetQuery, qualityMap, urlQuery]);
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
   const visibleList = filteredList.slice(0, visibleCount);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [facetQuery]);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const resultKey = JSON.stringify([facetQuery, group?.keys, selectedKeys]);
+  const restore = useRef<{ top: number; count: number; key: string } | null>(null);
+  useLayoutEffect(() => {
+    const saved = window.history.state?.searchReturn;
+    restore.current = saved?.key === resultKey ? saved : null;
+    setVisibleCount(restore.current?.count ?? RESULT_PAGE_SIZE);
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+  }, [resultKey]);
+  useLayoutEffect(() => {
+    const saved = restore.current;
+    if (!saved || !resultsRef.current || !searchQuery.data || visibleCount !== saved.count) return;
+    resultsRef.current.scrollTop = saved.top;
+    restore.current = null;
+  }, [searchQuery.data, visibleCount, resultKey]);
 
   /** 点击结果：短超时读历史集数后立刻进播放页（不阻塞在 IndexedDB 上） */
   const openPlay = (item: SearchResultItem) => {
@@ -249,8 +268,10 @@ function HomeContent() {
         title: item.name,
         sourceUrl: item.sourceUrl || source.url,
       });
-      // 桌面 WebView 里优先硬跳，避免偶发软路由不切换页面
-      window.location.assign(href);
+      window.history.replaceState({ ...window.history.state, searchReturn: {
+        key: resultKey, count: visibleCount, top: resultsRef.current?.scrollTop ?? 0,
+      } }, '');
+      router.push(href);
     })();
   };
 
@@ -362,22 +383,13 @@ function HomeContent() {
               />
             )}
           </div>
+          <HomeTools sources={availableSources} home={!urlQuery}/>
         </section>
 
         {!urlQuery ? (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden animate-reveal-up reveal-delay-2">
-            <WatchlistSection />
-            <RecommendSection
-              className="flex-1 min-h-0"
-              footer={<SiteFooter />}
-              onPick={(title) => {
-                setInput(title);
-                runSearch(title);
-              }}
-            />
-          </div>
+          <HomeSections onPick={title => { setInput(title); runSearch(title); }}/>
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin">
+          <div ref={resultsRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin">
             <div className="shell pb-16 sm:pb-20">
               <section aria-label="搜索结果" className="mb-10">
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
@@ -397,6 +409,11 @@ function HomeContent() {
                   </h2>
                   {selectedSources.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <label className="flex gap-1 items-center"><input type="checkbox" checked={searchParams.has('exact')}
+                        onChange={e => updateResults('exact', e.target.checked ? '1' : '')}/>片名精确匹配</label>
+                      <input type="search" className="bg-surface-raised border border-line rounded-lg px-2 py-1.5 w-48" maxLength={120}
+                        placeholder="排除词，用逗号分隔" aria-label="排除关键词" value={searchParams.get('exclude') ?? ''}
+                        onChange={e => updateResults('exclude', e.target.value)}/>
                       {facets.map((key, index) => {
                         const values = [...new Set(list.map(item => facetValue(item, key, qualityMap)).filter(Boolean))].sort();
                         const current = searchParams.get(key) || '';
@@ -471,7 +488,7 @@ function HomeContent() {
                 )}
 
                 {selectedSources.length === 0 ? (
-                  <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
+                  group ? <p>当前分组没有可用源，请编辑分组或选择全部启用源。</p> : <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
                 ) : list.length > 0 ? (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">

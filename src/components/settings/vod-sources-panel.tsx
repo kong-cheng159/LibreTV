@@ -1,5 +1,7 @@
 'use client';
 
+import { SitePolicy } from '../source-maintenance';
+import { endpoint, usePolicies, playRate } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import { isSourceDisabled, useAppStore } from '@/lib/store';
 import type { SourceConfig } from '@/lib/types';
@@ -44,9 +46,21 @@ export function VodSourcesPanel() {
     [store.envSources, store.customAPIs]
   );
 
+  const [sort, setSort] = useState('');
+  const {minutes, sites} = usePolicies();
+  const duplicates = useMemo(() => {
+    const seen = new Set<string>(), repeated = new Set<string>();
+    for (const s of all) {
+      const key = endpoint(s.url);
+      if (seen.has(key)) repeated.add(key);
+      seen.add(key);
+    }
+    return repeated;
+  }, [all]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return all.filter((s) => {
+      if (sort === 'duplicate' && !duplicates.has(endpoint(s.url))) return false;
       const fromSub = s.key.startsWith('sub_');
       // 已启用 = 勾选中且当前未被自动停用（即真正在参与搜索的源）
       if (
@@ -64,8 +78,18 @@ export function VodSourcesPanel() {
       return (
         s.name.toLowerCase().includes(q) || s.url.toLowerCase().includes(q)
       );
+    }).sort((a,b) => {
+      const score = (s: typeof a) => {
+        const h = store.sourceHealth[s.key];
+        if (sort === 'speed') return h?.ok && h.ms != null ? -h.ms : -Infinity;
+        if (sort === 'health') return h?.attempts ? (h.successes??0)/h.attempts : h ? Number(h.ok) : -1;
+        if (sort === 'play') return sites[endpoint(s.url)] ? playRate(s.url) : -1;
+        return 0;
+      };
+      return score(b)-score(a);
     });
-  }, [all, query, filter, store, envKeys]);
+  }, [all, query, filter, store, envKeys, sort, duplicates, sites]);
+  const removable = filtered.filter(s => !envKeys.has(s.key) && !s.key.startsWith('sub_'));
 
   const visibleKeys = filtered.map((s) => s.key);
   const allSelected =
@@ -179,6 +203,19 @@ export function VodSourcesPanel() {
               placeholder="搜索名称或地址"
             />
             <div className="flex flex-wrap items-center gap-1.5">
+              <select aria-label="排序及查重" className="text-xs bg-surface" value={sort} onChange={e=>setSort(e.target.value)}>
+                <option value="">默认顺序</option><option value="health">搜索可用率</option>
+                <option value="speed">响应速度</option><option value="play">起播成功率</option>
+                <option value="duplicate">重复地址（{duplicates.size}）</option>
+              </select>
+              <select aria-label="定时测活" className="text-xs bg-surface" value={minutes} onChange={e=>usePolicies.setState({minutes:Number(e.target.value)})}>
+                <option value={0}>手动测活</option>
+                {[15,30,60,180].map(n=><option key={n} value={n}>每 {n} 分钟测活</option>)}
+              </select>
+              {removable.length > 0 && <button className="btn-ghost text-xs" onClick={()=>{
+                if (window.confirm('确认删除当前筛选下全部 '+removable.length+' 个手动源？\n'+removable.map(s=>s.name).join('、')))
+                  removable.forEach(s=>store.removeCustomApi(s.key));
+              }}>删除筛选内手动源 ({removable.length})</button>}
               {VOD_FILTERS.map((f) => (
                 <button
                   key={f.id}
@@ -393,6 +430,7 @@ function VodSourceRow({
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium text-content truncate flex items-center gap-1.5 flex-wrap">
             <span className="truncate">{api.name}</span>
+            <SitePolicy url={api.url} id={api.key}/>
             {api.isAdult && (
               <span className="text-pink-400 text-[11px] shrink-0">(18+)</span>
             )}

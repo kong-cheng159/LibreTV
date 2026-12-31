@@ -108,7 +108,10 @@ export function SourceSubscriptions() {
     }
     setSyncing((prev) => new Set(prev).add(url));
     try {
-      const { vodCount, liveCount, stats } = await syncSourceSubscription(url);
+      const existing = useAppStore.getState().subscriptions.some(s => s.url === url && s.lastSync);
+      const { vodCount, liveCount, stats, cancelled } = await syncSourceSubscription(url,
+        existing && !opts?.silent ? summary => window.confirm('应用订阅更新？\n\n' + summary) : undefined);
+      if (cancelled) return {ok:false as const, message:'已取消更新'};
       // 如实说明跳过/截断情况，避免用户疑惑「配置里站点很多，为何只导入了个位数」
       const detail = describeParseStats(stats, { includeSamples: false });
       const formatLabel =

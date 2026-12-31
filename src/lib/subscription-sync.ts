@@ -2,7 +2,7 @@
 
 import { ApiError, api } from './client-api';
 import { normalizeSubscriptionUrl } from './source-list';
-import { useAppStore, type SourceSubscription } from './store';
+import { useAppStore, keyBelongsToSubscription, subKeyPrefix, type SourceSubscription } from './store';
 import { describeParseStats, parseSubscriptionPayload } from './tvbox-parser';
 import type { AuthStatusResponse, SubscriptionParseStats } from './types';
 
@@ -59,6 +59,7 @@ export async function importLocalSourceListFile(file: File): Promise<Subscriptio
  * 用户勾选状态，同步失败时不调用即无副作用——旧数据自动保留。
  */
 export interface SubscriptionSyncResult {
+  cancelled?: boolean;
   name?: string;
   vodCount: number;
   liveCount: number;
@@ -66,7 +67,7 @@ export interface SubscriptionSyncResult {
   stats?: SubscriptionParseStats;
 }
 
-export async function syncSourceSubscription(rawUrl: string): Promise<SubscriptionSyncResult> {
+export async function syncSourceSubscription(rawUrl: string, confirmUpdate?: (summary: string) => boolean): Promise<SubscriptionSyncResult> {
   // 统一归一化（trim + 去尾斜杠）：与 DEFAULT_SUBSCRIPTIONS 预置地址保持同一形态，
   // 避免同一订阅地址因尾斜杠差异被存成两条订阅
   const url = normalizeSubscriptionUrl(rawUrl);
@@ -76,6 +77,25 @@ export async function syncSourceSubscription(rawUrl: string): Promise<Subscripti
       throw new Error('订阅内容为空');
     }
     const store = useAppStore.getState();
+    if (confirmUpdate) {
+      const previous = [
+        ...store.customAPIs.filter(s => keyBelongsToSubscription(s.key, subKeyPrefix(url))).map(s => ({...s, kind:'点播'})),
+        ...store.liveSubscriptions.filter(s => s.fromSubscriptions.includes(url)).map(s => ({...s, kind:'直播'})),
+      ];
+      const next = [...sources.map(s => ({...s, kind:'点播'})), ...liveSources.map(s => ({...s, kind:'直播'}))];
+      const key = (s: {url:string;kind:string}) => s.kind + ' ' + s.url;
+      const old = new Map(previous.map(s => [key(s), s]));
+      const updated = new Map(next.map(s => [key(s), s]));
+      const changes = [
+        ...next.filter(s => !old.has(key(s))).map(s => '+ ' + s.kind + ' ' + (s.name || s.url)),
+        ...previous.filter(s => !updated.has(key(s))).map(s => '− ' + s.kind + ' ' + (s.name || s.url)),
+        ...next.filter(s => old.has(key(s)) && old.get(key(s))?.name !== s.name).map(s => '修改名称 · ' + (s.name || s.url)),
+      ];
+      const summary = changes.slice(0, 30).join('\n') || '源地址和名称无变化';
+      if (!confirmUpdate(summary + (changes.length > 30 ? '\n另有 ' + (changes.length - 30) + ' 项变化' : ''))) {
+        return { name, vodCount: previous.filter(s=>s.kind==='点播').length, liveCount: previous.filter(s=>s.kind==='直播').length, cancelled:true };
+      }
+    }
     const vodCount = store.applySubscriptionSources(url, sources);
     const liveCount = store.applySubscriptionLive(url, liveSources);
     // 仅对本订阅引用的直播源记录同步时间（多归属：共享源也会被标记为新鲜，
@@ -143,6 +163,9 @@ export function canAutoRefresh(sub: SourceSubscription, now = Date.now()): boole
   if (isLocalSourceListId(sub.url)) return false;
   if (!sub.refreshDays) return false;
   if ((sub.failStreak ?? 0) >= AUTO_REFRESH_MAX_FAIL_STREAK) return false;
+  if (sub.lastStatus === 'error' && sub.lastFailedAt) {
+    return now - sub.lastFailedAt >= 15 * 60000 * 2 ** Math.max(0, (sub.failStreak ?? 1) - 1);
+  }
   return isRefreshDue(sub.lastSync, sub.refreshDays, now);
 }
 

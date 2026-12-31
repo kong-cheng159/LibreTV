@@ -74,6 +74,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
 
   // 死线到点中断该源所有在途分页请求，避免后台继续空耗
   const controller = new AbortController();
+  const timeout = [3000,5000,10000,15000].includes(source.timeoutMs ?? 0) ? source.timeoutMs : undefined;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<SourceSearchOutcome>((resolve) => {
     deadlineTimer = setTimeout(() => {
@@ -87,14 +88,14 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
           timedOut: true,
         })
       );
-    }, SEARCH_SOURCE_TIMEOUT_MS);
+    }, timeout ?? SEARCH_SOURCE_TIMEOUT_MS);
   });
 
   const base = source.url.replace(/\/+$/, '');
   const fetchPage = async (page: number) => {
     const api = `${base}?ac=videolist&wd=${encodeURIComponent(wd)}&pg=${page}`;
     const res = await fetchUpstream(api, {
-      timeoutMs: 8000,
+      timeoutMs: timeout ?? 8000,
       headers: cmsRequestHeaders(),
       signal: controller.signal,
     });

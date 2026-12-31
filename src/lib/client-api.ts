@@ -1,5 +1,6 @@
 'use client';
 
+import { withTimeout, patchPolicy } from './source-policy';
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, CatalogListResponse, CatalogDetailResponse } from './types';
 
 /**
@@ -144,6 +145,7 @@ export const api = {
     opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void }
   ): Promise<SearchResponse> => {
     const signal = opts?.signal;
+    sources = sources.map(withTimeout);
     const onSource = opts?.onSource;
     if (!onSource) {
       return request<SearchResponse>('/api/search', {
@@ -157,8 +159,8 @@ export const api = {
   },
 
   detail: (id: string, source: SourceConfig, signal?: AbortSignal) => {
-    const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
-    return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal });
+    const sp = new URLSearchParams({ id, source: JSON.stringify(withTimeout(source)) });
+    return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal }).then(data=>{patchPolicy(source.url,{detail:true});return data},error=>{if(!signal?.aborted)patchPolicy(source.url,{detail:false});throw error});
   },
 
   /** 按源分类浏览（Apple CMS ac=list / ac=detail） */
